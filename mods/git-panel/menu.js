@@ -64,7 +64,7 @@ function rows(m) {
   const confirm = (c) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: c.request.op === "discard-all" ? 220 : 188, props: { confirm: c, refocus: m.refocus === true } });
   const review = (branch) => ({ label: "Review branch…", icon: "graph", away: true, act: ask({ op: "choose-review-base", branch, tab: m.tab, refocus: m.refocus === true }) });
   const origin = m.remotes?.includes("origin") ? "origin" : m.remotes?.[0] ?? null;
-  const here = { branch: m.branch ?? null };
+  const here = { branch: m.branch ?? null, refs: [["HEAD", m.head ?? null]] };
   const inGraph = (rule) => ({ label: "Show in graph", icon: "graph", rule, act: ask({ op: "show", sha: m.sha }) });
   const discardAll = (rule) => ({
     label: "Discard all…", icon: "discard", rule, away: true,
@@ -81,6 +81,7 @@ function rows(m) {
 
   if (m.kind === "commit") {
     out.push({ section: `${short(m.sha)}  ${m.subject ?? ""}` });
+    out.push({ label: "Commit operations…", icon: "graph", away: true, act: ask({op:"operations",group:"Commits",sha:m.sha,head:m.head,tab:m.tab}) });
     out.push(copy("Copy commit ID", m.sha), copy("Copy subject", m.subject ?? ""));
     const branches = [...new Set(m.branches)];
     if (branches.length === 1) out.push(copy("Copy branch name", branches[0]));
@@ -152,7 +153,7 @@ function rows(m) {
     out.push(inGraph());
     out.push(copy("Copy name", m.name));
     out.push({ label: "New branch here…", icon: "branch", away: true, act: naming({ what: "branch", at: m.sha, go: m.sha === m.head }) });
-    if (origin) out.push({ label: `Push tag to ${origin}`, icon: "up", act: ask({ op: "tag-push", name: m.name, remote: origin }) });
+    if (origin) out.push({ label: `Push tag to ${origin}`, icon: "up", act: ask({ op: "tag-push", name: m.name, remote: origin, expect:{refs:[[`refs/tags/${m.name}^{commit}`,m.sha]]} }) });
     if (m.hub && m.release) out.push(web(`Open release on ${WORDS.name}`, links.release(m.hub, encodeURIComponent(m.name)), true));
     out.push({
       label: "Delete tag…", icon: "trash", rule: true, away: true,
@@ -164,10 +165,13 @@ function rows(m) {
       }),
     });
   } else if (m.kind === "stash") {
-    const same = { refs: [[m.ref, m.sha]] };
+    const same = { ...here, refs: [...here.refs, [m.ref, m.sha]] };
     out.push({ section: m.subject || m.ref });
     out.push({ label: "Apply", icon: "down", key: "A", act: ask({ op: "stash-apply", ref: m.ref, expect: same }) });
-    out.push({ label: "Apply and drop", icon: "down", act: ask({ op: "stash-pop", ref: m.ref, expect: same }) });
+    out.push({ label: "Apply and drop", icon: "down", away: true, act: confirm({
+      title:"Apply and drop this stash?", detail:m.subject || m.ref, button:"Apply and drop",
+      request:{ ...at, op:"stash-pop", ref:m.ref, expect:same }
+    }) });
     out.push({
       label: "Drop stash…", icon: "trash", rule: true, away: true,
       act: confirm({
@@ -181,6 +185,8 @@ function rows(m) {
     const name = m.path.slice(m.path.lastIndexOf("/") + 1);
     out.push({ section: name });
     if (m.work) {
+      out.push({label: m.mark === "!" ? "Resolve conflict…" : "Hunks and lines…", icon:"graph", away:true,
+        act:ask({op:"operations",group:m.mark === "!" ? "Merge and resolve" : "Changes",path:m.path,head:m.head,tab:m.tab})});
       // A file in conflict has no button on its row, and no key.
       const key = m.mark === "!" ? null : "Space";
       out.push(m.staged
