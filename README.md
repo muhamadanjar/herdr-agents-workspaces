@@ -1,0 +1,19 @@
+# Personal Herdr workspace
+
+[herdr-personal](layouts/herdr-personal.json) defines a desktop layout with Files, Subagent, Git and Changes. Put additional personal layouts in `layouts/*.json`. Run `python3 install.py` to link the six custom mods and synchronize each layout to its own regular runtime file. A conflict in any layout blocks the whole update. [Install, update or recover the links](RECIPE.md).
+
+- The left Agents list is a quick action for `working`, `blocked`, and `idle` agents and reported orchestration descendants in those states. Select a row to focus its pane or preview an unkept subagent; `done` and unreported statuses are omitted.
+- `agents-workers` shows one orchestration tree per space in Subagent. The first tab containing a terminal is the root tab. Its first terminal pane remains the orchestrator across focus and split rearrangements. Select the root or a kept child to focus its exact pane. Unkept children open in a terminal preview.
+- Only live core terminals connected by exact parent addresses appear below a root. A missing link, dead intermediate or another space’s tab ends that branch. Names, titles and status come from Herdr. An unrelated agent, a shared directory or a model-internal task supplies no parent link.
+- `sheet-tabs-orchestration` shows available panel buttons and remembers the choice for each layout and space.
+- [git-dock](mods/git-dock/README.md) hosts `git-panel`, `git-diff` and `file-editor`. LazyGit runs inside the same dock in `git-screen`. Click inside and press **q** to restore the placeholder. Only the runtime copy receives a terminal address.
+
+The separate `herdr-skillshare` layout and Skillshare mod stay in Herdr's config. Layouts share the same live spaces and terminals. Preferences, credentials, sessions, panel choices and window geometry stay local.
+
+Run `npm test` for agent hierarchy and layout regression tests. The recipe also covers Herdr checks and desktop smoke tests.
+
+## Protection boundary
+
+The personal tab strip, pane headers, context menus, picker and command palette guard the root. The installer adds scoped shortcuts to Herdr’s keys file. See [installation and limits](RECIPE.md#personal-shortcuts-and-limits).
+
+Herdr exposes no per-tab lock or command veto in the installed mod API. The protection applies to these UI paths only. A direct command, another client or layout, closing a space, shell exit or an external process can still remove or replace the root. The view follows the surviving model and never recreates a terminal.

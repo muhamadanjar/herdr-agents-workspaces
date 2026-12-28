@@ -1,0 +1,63 @@
+{
+  "place": "none",
+  "title": "Git Panel",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Git: Switch branch",
+      "command": "git-panel.branches",
+      "group": "Git",
+      "words": "checkout refs find"
+    },
+    {
+      "title": "Git: Fetch",
+      "command": "git-panel.fetch",
+      "group": "Git",
+      "words": "remote"
+    },
+    {
+      "title": "Git: Pull",
+      "command": "git-panel.pull",
+      "group": "Git",
+      "words": "remote fast-forward"
+    },
+    {
+      "title": "Git: Push",
+      "command": "git-panel.push",
+      "group": "Git",
+      "words": "remote"
+    },
+    {
+      "title": "Git: Refresh",
+      "command": "git-panel.refresh",
+      "group": "Git",
+      "words": "reload"
+    },
+    {
+      "title": "Git: Write commit message",
+      "command": "git-panel.write",
+      "group": "Git",
+      "words": "generate ai commit message"
+    },
+    {
+      "title": "Git: Inspect working changes",
+      "command": "git-panel.changes"
+    },
+    {
+      "title": "Git: Show refs",
+      "command": "git-panel.refs"
+    },
+    {
+      "title": "Git: Show graph",
+      "command": "git-panel.graph"
+    },
+    {
+      "title": "Git: Review current branch\u2026",
+      "command": "git-panel.review"
+    },
+    {
+      "title": "Git: Review against tracking branch",
+      "command": "git-panel.review-tracking"
+    }
+  ]
+}

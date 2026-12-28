@@ -1,0 +1,121 @@
+--- a/packages/git-panel/mods/git-panel/compare.test.mjs
++++ b/packages/git-panel/mods/git-panel/compare.test.mjs
+@@ -1,3 +1,10 @@
++const dockHost = {
++  focusNow: () => ({space:"s", tab:"tab", pane:"pane", terminal:"t1"}),
++  hosts: () => [{name:null,layout:"ready"}],
++  workspaces: () => [{id:"s",active:true,machine:null}],
++  sources: () => [{pane:"pane",tab:"tab",terminal:"t1",cwd:"/repo"}],
++};
++const dock = JSON.stringify([null,"s","tab","pane","t1","/repo"]);
+ // node --test packages/git-panel/mods/git-panel/compare.test.mjs
+ import test from "node:test";
+ import assert from "node:assert/strict";
+@@ -47,7 +54,7 @@
+   let sent, overlay, requested, platform = "macos";
+   const scrolled = [];
+   const { rows } = functionsFrom(source("menu"), { forgeOf: () => ({}), openOverlay() {}, ops: { request: (r) => { requested = r; } } }, ["rows"]);
+-  const panel = view(source("main"), {
++  const panel = view(source("main"), { ...dockHost,
+     git, exec, any: () => true, height: () => 100,
+     openOverlay: (data) => { overlay = data; },
+     focused: () => ({ tab: "tab", pane: "pane" }),
+@@ -64,6 +71,7 @@
+     view: "graph", setView(view) { this.view = view; },
+   });
+   const cx = { notify() {} };
++  panel.choice = {}; panel.context = panel.key();
+   // The reads a draw would start.
+   const settle = async () => { for (const body of panel.tasks.splice(0)) await body(cx); };
+   return { panel, rows, first, second, third, side, cx, settle, scrolled, sent: () => sent, forget: () => { sent = undefined; },
+--- a/packages/git-panel/mods/git-panel/rows.test.mjs
++++ b/packages/git-panel/mods/git-panel/rows.test.mjs
+@@ -1,3 +1,10 @@
++const dockHost = {
++  focusNow: () => ({space:"s", tab:"tab", pane:"pane", terminal:"t1"}),
++  hosts: () => [{name:null,layout:"ready"}],
++  workspaces: () => [{id:"s",active:true,machine:null}],
++  sources: () => [{pane:"pane",tab:"tab",terminal:"t1",cwd:"/repo"}],
++};
++const dock = JSON.stringify([null,"s","tab","pane","t1","/repo"]);
+ // node --test packages/git-panel/mods/git-panel/rows.test.mjs
+ // The keyboard in the panel's lists: the graph, the Refs view and the files of the lower half.
+ import test from "node:test";
+@@ -171,7 +178,7 @@
+ // The panel as it stands after reading a repository with `commits`, the first one HEAD's.
+ function panel(host = {}, more = {}) {
+   const ran = [], { cx } = events(), kit = canvas();
+-  const p = view(main, { ...kit.host, run: (name, args) => ran.push([name, args?.pane ?? null]), focused: () => ({ tab: "tab", pane: "pane" }),
++  const p = view(main, { ...dockHost, ...kit.host, run: (name, args) => ran.push([name, args?.child ?? args?.pane ?? null]), focused: () => ({ tab: "tab", pane: "pane" }),
+     panes: () => [{ tab: "tab", pane: "pane" }], shared: () => null, setShared() {}, ...host });
+   const commits = [{ sha: "WORK" }, ...[1, 2, 3].map((n) => ({ sha: sha(n), parents: [], subject: `Commit ${n}`, author: "Ada" }))];
+   const upper = handle(), files = handle();
+@@ -275,7 +282,7 @@
+ 
+ test("the file that the diff pane shows is marked in the list it is from, and in no other", () => {
+   const shown = (value, more = {}) => {
+-    const { p, colors, drawn } = panel({ shared: (name) => (name === "git-diff.shown" ? { tab: { root: "/repo", on: null, group: "unstaged", path: "a", source: "work", ...value } } : null),
++    const { p, colors, drawn } = panel({ shared: (name) => (name === "git-diff.shown" ? { tab: { dock, root: "/repo", on: null, group: "unstaged", path: "a", source: "work", ...value } } : null),
+       panes: () => [{ tab: "tab", pane: "diff", mod: "git-diff" }], ...more });
+     p.work(colors);
+     return [...drawn].filter(([, node]) => node.bg === "selected").map(([id]) => id);
+@@ -285,12 +292,12 @@
+   assert.deepEqual(shown({ source: sha(1), group: "files" }), []);
+   assert.deepEqual(shown({ root: "/another" }), []);
+   assert.deepEqual(shown({ on: "server" }), []);
+-  assert.deepEqual(shown({}, { panes: () => [] }), [], "a pane that is gone");
++  assert.deepEqual(shown({}, { sources: () => [] }), [], "a pane that is gone");
+   assert.deepEqual(shown({}, { focused: () => ({ tab: "another" }) }), []);
+ 
+   // A commit's files, and a comparison's: named as the panel names what it read.
+   for (const name of [sha(1), `${sha(2)}..${sha(1)}`]) {
+-    const { p, colors, drawn, host } = panel({ shared: () => ({ tab: { root: "/repo", on: null, group: "files", path: "b", source: name } }), panes: () => [{ tab: "tab", mod: "git-diff" }] });
++    const { p, colors, drawn, host } = panel({ shared: () => ({ tab: { dock, root: "/repo", on: null, group: "files", path: "b", source: name } }), panes: () => [{ tab: "tab", mod: "git-diff" }] });
+     p.details.set(name, { files: [{ path: "a", mark: "M" }, { path: "b", mark: "M" }] });
+     p.changed(colors, name, host.div);
+     assert.deepEqual([drawn.get("git-c-0").bg, drawn.get("git-c-1").bg], [undefined, "selected"]);
+@@ -424,8 +431,12 @@
+ 
+ test("a file opened from the panel gives the diff pane the keyboard, also when it was the focused pane already", () => {
+   const { p, ran } = panel({ panes: () => [{ tab: "tab", pane: "pane", mod: "git-diff" }] });
++  p.choice = {}; p.context = p.key();
+   p.show("a", "staged");
+-  assert.deepEqual(ran, [["pane.focus", "pane"], ["git-diff.focus", null]]);
++  assert.deepEqual(ran, [["layout.select", "git-diff"]]);
++  p.context = "stale";
++  p.show("a", "staged");
++  assert.equal(ran.length, 1);
+ });
+ 
+ test("in Refs the keys go through headings and rows, and Enter is a click that never switches", () => {
+--- a/packages/git-diff/mods/git-diff/history.test.mjs
++++ b/packages/git-diff/mods/git-diff/history.test.mjs
+@@ -1,3 +1,10 @@
++const dockHost = {
++  focusNow: () => ({space:"s", tab:"tab", pane:"pane", terminal:"t1"}),
++  hosts: () => [{name:null,layout:"ready"}],
++  workspaces: () => [{id:"s",active:true,machine:null}],
++  sources: () => [{pane:"pane",tab:"tab",terminal:"t1",cwd:"/repo"}],
++};
++const dock = JSON.stringify([null,"s","tab","pane","t1","/repo"]);
+ // node --test packages/git-diff/mods/git-diff/history.test.mjs
+ import test from "node:test";
+ import assert from "node:assert/strict";
+@@ -69,7 +76,7 @@
+   const scrolled = [];
+   let state = {};
+   const make = (host = {}) => view(new URL("./main.js", import.meta.url), {
+-    diff, review, syntax, wrap, history: { ...history, PAGE: page, FIND: find },
++    ...dockHost, diff, review, syntax, wrap, history: { ...history, PAGE: page, FIND: find },
+     exec: async (command, args, o) => exec(command, args, o),
+     shared: (key) => state[key] ?? null, setShared: (key, value) => { state[key] = value; },
+     watchFolder: () => Object.assign(new Promise(() => {}), { cancel() {} }),
+@@ -79,7 +86,7 @@
+   });
+   const pane = make();
+   Object.assign(pane, {
+-    tab: "tab", pending: {}, viewed: {}, groups: [], cur: null, doc: null, req: null, hist: null, stepId: null, before: null,
++    origin:{dock,on:null}, tab: "tab", pending: {}, viewed: {}, groups: [], cur: null, doc: null, req: null, hist: null, stepId: null, before: null,
+     whole: false, wrap: true, mode: "auto",
+     handle: { focus() {} },
+     scroll: { scroll_to_item() {} },
