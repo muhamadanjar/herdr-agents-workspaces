@@ -6,11 +6,11 @@
 - `agents-workers` shows one orchestration tree per space in Subagent. The first tab containing a terminal is the root tab. Its first terminal pane remains the orchestrator across focus and split rearrangements. Select the root or a kept child to focus its exact pane. Unkept children open in a terminal preview.
 - Only live core terminals connected by exact parent addresses appear below a root. A missing link, dead intermediate or another space’s tab ends that branch. Names, titles and status come from Herdr. An unrelated agent, a shared directory or a model-internal task supplies no parent link.
 - `sheet-tabs-orchestration` shows available panel buttons and remembers the choice for each layout and space.
-- [git-dock](mods/git-dock/README.md) hosts `git-panel`, `git-diff` and `file-editor`. LazyGit runs inside the same dock in `git-screen`. Click inside and press **q** to restore the placeholder. Only the runtime copy receives a terminal address.
+- [git-dock](mods/git-dock/README.md) hosts `git-panel`, `git-diff` and `file-editor`. Use **Git → Operations** for selective staging, integration, history editing and worktree management. Git and Python 3 run on the repository machine.
 
 The separate `herdr-skillshare` layout and Skillshare mod stay in Herdr's config. Layouts share the same live spaces and terminals. Preferences, credentials, sessions, panel choices and window geometry stay local.
 
-Run `npm test` for agent hierarchy and layout regression tests. The recipe also covers Herdr checks and desktop smoke tests.
+Run `npm test` for native Git, agent hierarchy and layout regression tests. The recipe also covers Herdr checks and desktop smoke tests.
 
 ## Protection boundary
 

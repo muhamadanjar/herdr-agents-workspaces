@@ -42,7 +42,7 @@ export async function guard(root, on, git, expect, checkOperation = true) {
   if (checkOperation) {
     const at = await probe(root, on);
     if (!at || at.root !== root) return "This is no longer the same Git checkout";
-    if (at.state) return `${at.state} in progress: finish or abort it in a terminal first`;
+    if (at.state) return `${at.state} in progress: use Git → Operations → Merge and resolve to continue or abort first`;
   }
   if (!expect) return null;
   if ("branch" in expect) {

@@ -31,7 +31,7 @@ function matches(o) {
 //   listKey()   the keys of the graph and of Refs. The files of the lower half are a list of their
 //               own (rows.js), and Tab goes to it. M opens the menu of a row (rowMenu(), menu())
 //
-// The panel reads only while it is on screen (shows()), and writes only what ops.js lists.
+// The panel reads only while it is on screen (shows()), and writes through ops.js and transaction.js.
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
@@ -728,6 +728,17 @@ export default class GitPanel extends View {
 
   async act(r, cx) {
     if (this.docked && (!dockSource() || this.key() !== this.context || (r.tab && r.tab !== focused()?.tab))) return;
+    if (r.op === "operations") {
+      if (this.busy || r.head !== this.status.oid || r.root !== this.root || (r.on ?? null) !== (this.on ?? null)) {
+        this.say("Checkout changed or busy. Refresh and select again.");
+        return;
+      }
+      const page = this.operations = new Operations(this);
+      page.group = r.group;
+      page.file = r.path;
+      if (r.sha) page.selected = r.sha;
+      return;
+    }
     if (r.op === "failure") {
       const forge = this.hub?.repo?.forge ?? null, repo = forgeOf(forge).runRepo(r.run, this.hub?.repo);
       if (repo) {
@@ -888,7 +899,7 @@ export default class GitPanel extends View {
 
   pull(cx) {
     const h = this.current();
-    if (h?.upstream && !h.gone) this.ask({ op: "pull", expect: { branch: h.name } }, cx);
+    if (h?.upstream && !h.gone) this.ask({ op: "pull", expect: { branch: h.name, refs: [["HEAD",h.sha]] } }, cx);
   }
 
   // Where the current branch is pushed: its upstream, or `origin` (and it starts tracking it).
@@ -1020,7 +1031,7 @@ export default class GitPanel extends View {
     const message = this.message.trim(), st = this.status;
     if (!message || this.busy || !(st.staged.length + st.unstaged.length)) return;
     // With nothing staged, everything is committed: the common case needs no staging.
-    this.ask({ op: "commit", message, all: st.staged.length === 0, expect: { branch: st.branch } }, cx);
+    this.ask({ op: "commit", message, all: st.staged.length === 0, expect: { branch: st.branch, refs: [["HEAD",st.oid]] } }, cx);
   }
 
   // `reveal`: also scroll the graph to it. Not for a click on a row, which is on screen.
@@ -1548,7 +1559,7 @@ export default class GitPanel extends View {
           .child(C.dropdown(t, "git-branch-picker-button", branch, () => this.branches(), { icon: CHROME("git-branch"), tip: "Switch branch…" }))
           .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h))))
         .child(C.segmented(t, "git-view", [["graph", "Graph"], ["refs", "Refs"]], this.view, (view) => this.setView(view), { place: "panel" }))))
-      .when(Boolean(this.state), (e) => e.child(div().px(14).py(5).text_size(12).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
+      .when(Boolean(this.state), (e) => e.child(div().px(14).py(5).text_size(12).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: open Operations for recovery actions.`)))
       .when(Boolean(note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(12)
         .text_color(note.error ? t.ansi1 : t.muted)
         .child(v_flex().flex_1().min_w(0).child(note.error ?? note.text ?? "")
@@ -1819,7 +1830,7 @@ export default class GitPanel extends View {
   }
 
   work(t) {
-    const st = this.status, here = { branch: st.branch };
+    const st = this.status, here = { branch: st.branch, refs: [["HEAD",st.oid]] };
     const total = st.staged.length + st.unstaged.length;
     const count = st.staged.length || st.unstaged.length;
     const commitLabel = st.staged.length ? `Commit ${count} file${count === 1 ? "" : "s"}` : count > 1 ? `Commit all ${count} files` : count ? "Commit 1 file" : "Commit";
@@ -1907,7 +1918,7 @@ export default class GitPanel extends View {
     if (s.kind === "stash") {
       const stash = this.stashes.find((x) => x.sha === s.sha);
       if (!stash) return div();
-      const same = { refs: [[stash.ref, stash.sha]] };
+      const same = { branch:this.status.branch, refs: [["HEAD",this.status.oid],[stash.ref, stash.sha]] };
       // In the Refs view the lower half is there for the stash only, so it can be put away.
       const put = this.view === "refs";
       return this.changed(t, s.sha, () => v_flex().px(8).pt(4).pb(6).gap(6)
@@ -1917,7 +1928,10 @@ export default class GitPanel extends View {
         .child(h_flex().gap(4).items_center().text_size(11).text_color(t.dim)
           .child(div().flex_1().child(`${stash.ref} · ${git.when(stash.time)}`))
           .child(this.button(t, "git-stash-apply", ICON("down"), "Apply, and keep the stash", (cx) => this.ask({ op: "stash-apply", ref: stash.ref, expect: same }, cx), { label: "Apply" }))
-          .child(this.button(t, "git-stash-pop", ICON("down"), "Apply, and drop the stash", (cx) => this.ask({ op: "stash-pop", ref: stash.ref, expect: same }, cx), { label: "Pop" }))));
+          .child(this.button(t, "git-stash-pop", ICON("down"), "Apply, and drop the stash", () => openOverlay({mod:MOD, kind:"dialog", width:440, height:188, props:{confirm:{
+            title:"Apply and drop this stash?", detail:stash.subject || stash.ref, button:"Apply and drop",
+            request:{op:"stash-pop",root:this.root,on:this.on,ref:stash.ref,expect:same}
+          }}}), { label: "Pop" }))));
     }
     const pair = this.pair();
     if (pair) return this.changed(t, `${pair.from.sha}..${pair.to.sha}`, (d) => this.compared(t, pair, d));
