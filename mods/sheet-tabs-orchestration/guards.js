@@ -3,6 +3,7 @@ import { machines, spaces, panes, shared, setShared, run, openOverlay, focused }
 export const personal = () => shared("layout") === "herdr-personal";
 
 const ROOTS = "herdr-personal.rootPanes";
+const GUARDED = new Set(["tab.move", "tab.close", "pane.close", "pane.swap", "terminal.park"]);
 
 // Native split grips can change traversal order. Retain the original pane
 // only while it still holds a terminal in this space's first terminal tab.
@@ -32,7 +33,7 @@ export function canMove(tabs, from, to, root) {
 }
 
 export function allowed(command, args = {}) {
-  if (!personal()) return true;
+  if (!GUARDED.has(command) || !personal()) return true;
   const all = panes();
   const current = focused();
   const roots = spaces().map(s => rootPane(s.tabs, all)).filter(Boolean);
@@ -73,7 +74,7 @@ export function shortcut(action) {
   if (action === "palette") return palette();
   if (action.startsWith("guard:")) {
     const [command, args] = JSON.parse(action.slice(6));
-    if (["tab.move", "tab.close", "pane.close", "pane.swap", "terminal.park"].includes(command)
+    if (GUARDED.has(command)
         && allowed(command, args)) run(command, args);
     return;
   }

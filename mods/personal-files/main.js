@@ -1,7 +1,7 @@
 // Modified from Herdr's Files: open files in a main-area editor pane.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, setShared, notify } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, notify } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -51,9 +51,11 @@ const held = new Map();
 function location() {
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  const cwd = pane?.cwd || f?.cwd || held.get(f?.tab) || panes().find(p => p.tab === f?.tab && p.terminal && p.cwd)?.cwd || space?.folder;
-  if (pane?.terminal && pane.cwd) held.set(f.tab, pane.cwd);
+  const on = pane?.mod === "file-editor" ? space?.machine ?? null
+    : f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
+  const cwd = pane?.cwd || f?.cwd || held.get(f?.tab) || panes().find(p => p.tab === f?.tab && p.terminal && p.cwd)?.cwd
+    || held.get(space?.id) || space?.folder;
+  if (pane?.terminal && pane.cwd) { held.set(f.tab, pane.cwd); held.set(space?.id, pane.cwd); }
   return { cwd, on, space: space?.id };
 }
 const key = () => JSON.stringify(location());
@@ -233,15 +235,19 @@ export default class Files extends View {
   }
 
   show(path) {
-    const f = focused(), tab = f?.tab;
-    if (!tab || !this.root) return notify({ title: "Select a terminal before opening a file" });
-    const editor = panes().find(p => p.tab === tab && p.mod === "file-editor");
-    const target = panes().find(p => p.tab === tab && p.pane === f.pane && p.terminal)
-      ?? panes().find(p => p.tab === tab && p.terminal);
-    if (!editor && !target) return notify({ title: "No terminal pane for the file editor" });
-    setShared("file-editor.open", { tab, pane: true, path: under(this.root, path), on: this.on, at: Date.now() });
-    if (editor) run("pane.focus", { pane: editor.pane });
-    else run("pane.split", { direction: "right", pane: target.pane, mod: "file-editor", props: { tab } });
+    const space = spaces().find(s => s.active);
+    if (!space || !this.root) return notify({ title: "Select a terminal before opening a file" });
+    const file = under(this.root, path), on = this.on ?? null;
+    const id = JSON.stringify([space.id, on, file]);
+    const entry = shared("personal-files.editors")?.[id];
+    if (entry && space.tabs.some(tab => tab.id === entry.tab) &&
+        panes().some(p => p.tab === entry.tab && p.mod === "file-editor")) {
+      setShared("file-editor.open", { tab: entry.tab, pane: true, path: file, on, at: Date.now() });
+      run("tab.select", { id: entry.tab });
+      return;
+    }
+    run("tab.new", { space: space.id, name: path.split("/").pop(), mod: "file-editor",
+      props: { personalFile: { id, space: space.id, path: file, on } } });
   }
 
   rows(prefix, depth, out, t) {

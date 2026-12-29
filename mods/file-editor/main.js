@@ -109,7 +109,7 @@ const LOOK_EVERY = 5000, LOOK_TICK = 1000;
 const STASH_AFTER = 800;
 // How long after a key the marks of what changed are worked out again, and the least time
 // between two looks at what the last commit has.
-const MARK_AFTER = 200, HEAD_EVERY = 2000;
+const MARK_AFTER = 650, HEAD_EVERY = 2000;
 // The strip of marks: its width, and the least height of a mark.
 const RULER = 8, MARK = 4;
 // The text's size: the terminals' (as Herdr's own Files preview has it since 0.1.17), else SIZE.
@@ -230,6 +230,7 @@ export default class FileEditor extends View {
       this.handle.focus();
       return;
     }
+    this.personalFile = props()?.personalFile ?? null;
     this.tab = props()?.tab ?? null;
     this.paneTab = this.tab;
     this.editor = `${Date.now()}-${Math.random()}`;
@@ -353,7 +354,7 @@ export default class FileEditor extends View {
   // What is open and what is unsaved, in localStorage.
   store() {
     try {
-      localStorage.setItem(this.paneTab ? `${STORE}:${this.paneTab}` : STORE, JSON.stringify({
+      localStorage.setItem(this.personalFile ? `${STORE}:personal:${this.personalFile.id}` : this.paneTab ? `${STORE}:${this.paneTab}` : STORE, JSON.stringify({
         active: this.sides[0].active,
         ...(this.paneTab ? { vimSessions: this.vimSessions } : {}),
         ...(this.split ? { split: this.split, shown: this.sides.map(s => s.active), at: this.sides.indexOf(this.cur) } : {}),
@@ -361,10 +362,11 @@ export default class FileEditor extends View {
           const side = this.sides.indexOf(d.side) === 1 ? { side: 1 } : {};
           if (d.of) return { path: d.path, on: d.on, page: true, ...side };
           const cell = this.csvReplacement(d);
-          const draft = cell ? d.text.slice(0, cell.range.start) + cell.insert + d.text.slice(cell.range.end) : d.text;
+          const text = d.state && !d.readonly ? d.state.value() : d.text;
+          const draft = cell ? text.slice(0, cell.range.start) + cell.insert + text.slice(cell.range.end) : text;
           return { path: d.path, on: d.on, preview: d.preview, wrap: d.wrap, pinned: d.pinned, temporary: d.temporary, ...side,
             ...(d.csvWidths ? { csvWidths: d.csvWidths } : {}),
-            ...(d.dirty || Boolean(cell) ? { draft, base: d.base } : {}) };
+            ...(d.dirty || Boolean(cell) || (d.state && !d.readonly && text !== d.base) ? { draft, base: d.base } : {}) };
         }),
       }));
     } catch (e) { console.log(`${MOD}: could not keep the open files: ${e}`); }
@@ -379,7 +381,7 @@ export default class FileEditor extends View {
 
   restore(cx) {
     let kept = null;
-    try { kept = JSON.parse(localStorage.getItem(this.paneTab ? `${STORE}:${this.paneTab}` : STORE) ?? "null"); } catch { kept = null; }
+    try { kept = JSON.parse(localStorage.getItem(this.personalFile ? `${STORE}:personal:${this.personalFile.id}` : this.paneTab ? `${STORE}:${this.paneTab}` : STORE) ?? "null"); } catch { kept = null; }
     if (kept?.vimSessions && typeof kept.vimSessions === "object" && !Array.isArray(kept.vimSessions))
       this.vimSessions = kept.vimSessions;
     const two = kept?.split?.dir === "right" || kept?.split?.dir === "down";
@@ -920,7 +922,7 @@ export default class FileEditor extends View {
     return differs;
   }
 
-  // Soon, and once for a burst of typing: the longer the last time took, the later.
+  // Recompute after a typing pause, not several times in one burst.
   remark(d, cx) {
     d.stale = true;
     if (d.marking || d.head === null) return;
@@ -2755,8 +2757,27 @@ export default class FileEditor extends View {
     return C.tabbed(this, cx, home, () => this.draw(cx));
   }
 
+  startPersonalFile(cx) {
+    const o = this.personalFile, f = focused();
+    if (!o || this.paneTab || !f?.tab || f.space !== o.space) return;
+    const s = workspaces().find(space => space.active && space.id === o.space);
+    if (!s || (s.machine ?? null) !== (o.on ?? null) ||
+        !panes().some(p => p.tab === f.tab && p.pane === f.pane && p.mod === MOD)) return;
+    this.paneTab = this.tab = f.tab;
+    this.origin = { pane: true, tab: f.tab, on: o.on ?? null };
+    cx.spawn(async cx => {
+      await step(cx);
+      setShared("personal-files.editors", { ...(shared("personal-files.editors") ?? {}), [o.id]: { tab: this.paneTab } });
+      this.restore(cx);
+      this.load({ path: o.path, on: o.on ?? null }, cx);
+      cx.notify();
+    });
+  }
+
   draw(cx) {
     if (this.menu) return this.renderTabMenu();
+    this.startPersonalFile(cx);
+    if (this.personalFile && !this.paneTab) return div().p(14).child("Opening file…");
     this.tab = this.paneTab ?? focused()?.tab ?? null;
     fieldKeys.watch(MOD, cx);
     this.requests(cx);
