@@ -12,7 +12,7 @@ On Linux with Python 3.9+, glibc and a filesystem supporting renameat2 exchange,
 export HERDR_APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 python3 install.py
 npm test
-for mod in agents-workers agent-usage sheet-tabs-orchestration git-panel git-diff file-editor git-dock; do
+for mod in agents-workers agent-usage sheet-tabs-orchestration git-panel git-diff file-editor git-dock personal-files; do
   herdr-app check "$HERDR_APP_HOME/mods/$mod" || break
 done
 ```

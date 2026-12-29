@@ -414,3 +414,54 @@ test("missing hidden file fails closed without changing index flags",t=>{
   assert.equal(git("ls-files","-v"),"S file");
   assert.ok(!existsSync(join(home,"file")));
 });
+
+test("unrelated ignored files survive stash and cherry-pick",t=>{
+  const {git,write,commit,apply,read}=fixture(t);
+  write(".gitignore",".env");commit("ignore");
+  git("switch","-c","topic");write("topic","change");commit("topic");
+  git("switch","main");write(".env","secret");write("file","local");
+  apply("Stash tracked");
+  assert.equal(read(".env"),"secret\n");
+  apply("Cherry-pick","topic");
+  assert.equal(read("topic"),"change\n");
+  assert.equal(read(".env"),"secret\n");
+});
+
+test("undo and redo multiple branch reflog steps",t=>{
+  const {git,write,commit,apply}=fixture(t);
+  const initial=git("rev-parse","HEAD");
+  write("one","1");commit("one");
+  const first=git("rev-parse","HEAD");
+  write("two","2");commit("two");
+  const second=git("rev-parse","HEAD");
+  apply("Undo","2");assert.equal(git("rev-parse","HEAD"),initial);
+  apply("Redo","1");assert.equal(git("rev-parse","HEAD"),first);
+  apply("Redo","1");assert.equal(git("rev-parse","HEAD"),second);
+});
+
+test("rebase onto excludes the marked base and keeps unrelated ignored data",t=>{
+  const {git,write,commit,apply,read}=fixture(t);
+  write(".gitignore",".env");commit("ignore");
+  const base=git("rev-parse","HEAD");
+  git("switch","-c","feature");write("feature","feature");commit("feature");
+  git("switch","main");write("target","target");commit("target");
+  const target=git("rev-parse","HEAD");
+  git("switch","feature");write(".env","secret");
+  apply("Rebase onto",base,target);
+  assert.equal(git("rev-parse","HEAD^"),target);
+  assert.equal(read("feature"),"feature\n");
+  assert.equal(read(".env"),"secret\n");
+});
+
+test("amend staged changes into an older commit",t=>{
+  const {git,write,commit,apply}=fixture(t);
+  write("one","before");commit("one");
+  const target=git("rev-parse","HEAD");
+  write("two","later");commit("two");
+  write("one","after");git("add","one");
+  apply("Amend old commit",target);
+  assert.equal(git("log","-2","--format=%s"),"two\none");
+  assert.equal(git("show","HEAD~1:one"),"after");
+  assert.equal(git("show","HEAD:two"),"later");
+  assert.equal(git("status","--porcelain"),"");
+});

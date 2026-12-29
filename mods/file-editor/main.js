@@ -14,6 +14,11 @@ function matches(o) {
   const here = dockSource();
   return !!here && o?.dock === here.key && (o.on ?? null) === here.on;
 }
+function paneMatches(o, tab) {
+  const f = focusNow(), s = workspaces().find(s => s.active && s.id === f?.space);
+  return !!s && f?.tab === tab && o?.tab === tab && o?.pane === true
+    && (o.on ?? null) === (s.machine ?? null);
+}
 // A text editor that opens as a pane beside the terminals: the files of a tab as a strip of
 // tabs, long lines wrapped (or not, a file at a time), find and replace, Markdown shortcuts and a
 // rendered preview, the find bar's matches lit in it too.
@@ -54,7 +59,7 @@ function matches(o) {
 // line-up, line-down, duplicate, next-same, next-change, prev-change, search-project.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, TextareaState, Textarea, TextView, v_virtual_list, VirtualListScrollHandle, ScrollHandle, Scrollbar } from "gpui-base";
-import { props, shared, setShared, readTextFile, writeTextFile, exec, theme, settings, nextCommand, notify, keys, checking, panes, focused, layout, run, openOverlay, closeOverlay, appHome, window as app } from "herdr";
+import { props, shared, setShared, readTextFile, writeTextFile, exec, theme, settings, nextCommand, notify, keys, checking, panes, terminals, focused, layout, run, openOverlay, closeOverlay, appHome, window as app } from "herdr";
 import { needsGit as nativeWindows } from "./sh.js";
 import * as edit from "./edit.js";
 import * as diff from "./diff.js";
@@ -62,6 +67,7 @@ import * as remote from "./remote.js";
 import * as fieldKeys from "./fieldkeys.js";
 import * as previews from "./preview.js";
 import * as mediaZoom from "./media-zoom.mjs";
+import * as vimSession from "./vim-session.mjs";
 import { formatShortcut } from "./shortcut.js";
 import { scanMarkdownImages } from "./markdown-images.mjs";
 import { closeMedia, mediaFor, prepareMedia, retryMedia } from "./markdown-media.js";
@@ -225,6 +231,7 @@ export default class FileEditor extends View {
       return;
     }
     this.tab = props()?.tab ?? null;
+    this.paneTab = this.tab;
     this.editor = `${Date.now()}-${Math.random()}`;
     this.docs = []; // the open files: each side's are its strip, in this order (see load())
     this.sides = [this.newSide()]; // one, or two: left and right, or one above the other
@@ -235,12 +242,19 @@ export default class FileEditor extends View {
     this.sizing = false; // the line between the sides is being dragged
     this.closing = null;
     this.serial = 0;
+    this.vimSessions = {};
+    this.vimBusy = false;
     this.seen = { open: 0, moved: Date.now() };
     // The pane's own place for the keyboard, for when no text can take it (the preview, no
     // file): the keys in `mod:file-editor` count only while the keyboard is in this pane.
     this.handle = cx.focus_handle();
     // Keys that need to win inside native text fields: see fieldkeys.js.
     fieldKeys.bind(MOD, cx);
+    if (this.paneTab && !checking()) {
+      const space = workspaces().find(s => s.active && s.id === focusNow()?.space);
+      this.origin = { pane: true, tab: this.paneTab, on: space?.machine ?? null };
+      this.restore(cx);
+    }
     // Only open files explicitly requested in this dock.
     // Background work: not in a check, which would leave the loop and the timer stranded.
     if (checking()) return;
@@ -259,7 +273,7 @@ export default class FileEditor extends View {
   // app. Only the timer waits: a save, a request and a tab shown look by themselves.
   // `app` is Herdr's `window()`, null in a check.
   poll(cx) {
-    if (!matches(this.origin)) return;
+    if (!this.matches(this.origin)) return;
     if (app()?.active === false) { this.away = true; return; }
     const now = Date.now();
     if (!this.away && now - (this.lookedAt ?? 0) < LOOK_EVERY) return;
@@ -339,8 +353,9 @@ export default class FileEditor extends View {
   // What is open and what is unsaved, in localStorage.
   store() {
     try {
-      localStorage.setItem(STORE, JSON.stringify({
+      localStorage.setItem(this.paneTab ? `${STORE}:${this.paneTab}` : STORE, JSON.stringify({
         active: this.sides[0].active,
+        ...(this.paneTab ? { vimSessions: this.vimSessions } : {}),
         ...(this.split ? { split: this.split, shown: this.sides.map(s => s.active), at: this.sides.indexOf(this.cur) } : {}),
         open: this.docs.map(d => {
           const side = this.sides.indexOf(d.side) === 1 ? { side: 1 } : {};
@@ -364,7 +379,9 @@ export default class FileEditor extends View {
 
   restore(cx) {
     let kept = null;
-    try { kept = JSON.parse(localStorage.getItem(STORE) ?? "null"); } catch { kept = null; }
+    try { kept = JSON.parse(localStorage.getItem(this.paneTab ? `${STORE}:${this.paneTab}` : STORE) ?? "null"); } catch { kept = null; }
+    if (kept?.vimSessions && typeof kept.vimSessions === "object" && !Array.isArray(kept.vimSessions))
+      this.vimSessions = kept.vimSessions;
     const two = kept?.split?.dir === "right" || kept?.split?.dir === "down";
     if (two) {
       this.sides.push(this.newSide());
@@ -975,7 +992,7 @@ export default class FileEditor extends View {
   }
 
   save(d, cx) {
-    if (!matches(this.origin) || (d?.on ?? null) !== this.origin.on) {
+    if (!this.matches(this.origin) || (d?.on ?? null) !== this.origin.on) {
       notify({title:"Return to the source machine before saving", level:"warning"});
       return;
     }
@@ -1388,10 +1405,63 @@ export default class FileEditor extends View {
       if (node.hidden) run("layout.show", { id: node.id });
     }
   }
+  // Neovim keeps a separate buffer. Never discard a native draft to open it.
+  toggleVim(d, cx) {
+    if (!this.paneTab || !d?.state || d.preview || d.readonly || this.vimBusy) return;
+    const saved = this.vimSessions[d.id], term = vimSession.session(terminals(), saved, d.path);
+    const pane = term && panes().find(p => p.terminal === term.address && p.tab === this.paneTab);
+    if (pane) {
+      run("terminal.park", { terminal: term.address });
+      this.look(d, cx);
+      return;
+    }
+    if (d.dirty || d.csvEdit?.changed || d.saving) {
+      notify({ title: "Save this file before opening Neovim", level: "warning" });
+      return;
+    }
+    const me = panes().find(p => p.mod === MOD && p.tab === this.paneTab);
+    if (!me) return notify({ title: "File editor pane is unavailable", level: "error" });
+    if (term) {
+      run("pane.focus", { pane: me.pane });
+      run("terminal.keep", { terminal: term.address, place: "right" });
+      return;
+    }
+    delete this.vimSessions[d.id];
+    const token = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    const argv = ["nvim", "--cmd", vimSession.marker(token), "--", d.path];
+    const tab = this.paneTab;
+    this.vimBusy = true;
+    cx.spawn(async cx => {
+      try {
+        const version = await exec("nvim", ["--version"], { on: d.on, timeout: 5000 });
+        if (version.code !== 0) throw new Error("Neovim is not available on this machine");
+        if (!this.matches(this.origin) || this.doc() !== d || d.dirty || d.saving) return;
+        run("pane.split", { direction: "right", pane: me.pane, argv });
+        for (let i = 0; i < 60; i++) {
+          await cx.sleep(50);
+          const candidate = terminals().find(t => t.state === "live" && Array.isArray(t.argv)
+            && t.argv.length === argv.length && t.argv.every((v, j) => v === argv[j])
+            && panes().some(p => p.tab === tab && p.terminal === t.address));
+          if (candidate) {
+            this.vimSessions[d.id] = { terminal: candidate.address, token };
+            this.store();
+            return;
+          }
+        }
+        notify({ title: "Neovim pane could not be identified", body: "Any opened pane was left running.", level: "warning" });
+      } catch (e) {
+        notify({ title: "Couldn't open Neovim", body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.vimBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
 
   // A key command (keys.json), or a button here.
   command(name, cx) {
-    if (!matches(this.origin)) return;
+    if (!this.matches(this.origin)) return;
     const side = this.cur, d = this.doc(), f = side.find;
     if (name === "focus") return this.focus();
     if (name === "split-right" || name === "split-down") return d ? this.tabAction(name, d, cx) : undefined;
@@ -1402,6 +1472,7 @@ export default class FileEditor extends View {
       return;
     }
     if (name === "reveal") return this.revealInFiles(d);
+    if (name === "vim") return this.toggleVim(d, cx);
     if (name === "save") return this.save(d, cx);
     if ((name === "find" || name === "replace") && d?.state) {
       if (d.preview && !d.markdown) this.unpreview(d, null, cx);
@@ -1480,6 +1551,10 @@ export default class FileEditor extends View {
   }
 
   // What the Files panel left in shared state, for this tab's editor.
+  matches(o) {
+    return this.paneTab ? paneMatches(o, this.paneTab) : !o?.pane && matches(o);
+  }
+
   requests(cx) {
     if (shared(TAB_ACTION)?.editor === this.editor) {
       cx.spawn(async cx => {
@@ -1492,13 +1567,13 @@ export default class FileEditor extends View {
       });
     }
     const o = shared(OPEN);
-    if (matches(o) && o.tab === this.tab && o.at !== this.seen.open && typeof o.path === "string") {
+    if (this.matches(o) && o.tab === this.tab && o.at !== this.seen.open && typeof o.path === "string") {
       this.seen.open = o.at;
       // Begun in the draw: it waits one step, or what it starts (a timer, a draw) is refused.
       cx.spawn(async cx => {
         await step(cx);
         if (shared(OPEN)?.at === o.at) setShared(OPEN, null);
-        if (matches(o) && Date.now() - o.at < FRESH) {
+        if (this.matches(o) && Date.now() - o.at < FRESH) {
           this.origin = o;
           this.load({ path: o.path, on: o.on ?? null, select: o.select ?? null, temporary: o.temporary === true, aside: o.aside === true, keep: o.keep === true }, cx);
         }
@@ -1801,6 +1876,11 @@ export default class FileEditor extends View {
         out.push(this.button(t, `fe-changes-${k}`, `±${d.diff.marks.length}`, hint(says, "next-change"), does("next-change"), { name: says }));
       }
       out.push(this.button(t, `fe-find-${k}`, "Find", hint("Find in this file", "find"), does("find"), { on: side.find.open }));
+      if (this.paneTab && !d.preview && !d.readonly) {
+        const vim = vimSession.session(terminals(), this.vimSessions[d.id], d.path);
+        const shown = vim && panes().some(p => p.tab === this.paneTab && p.terminal === vim.address);
+        out.push(this.button(t, `fe-vim-${k}`, "Vim", "Toggle a separate Neovim pane for this file", does("vim"), { off: this.vimBusy, on: Boolean(shown) }));
+      }
       if (!d.readonly) {
         const dirty = d.dirty || d.csvEdit?.changed;
         out.push(this.button(t, `fe-save-${k}`, d.saving ? "Saving…" : "Save", hint(dirty ? "Save" : "Nothing to save", "save"), does("save"), { off: !dirty }));
@@ -2677,10 +2757,10 @@ export default class FileEditor extends View {
 
   draw(cx) {
     if (this.menu) return this.renderTabMenu();
-    this.tab = focused()?.tab ?? null;
+    this.tab = this.paneTab ?? focused()?.tab ?? null;
     fieldKeys.watch(MOD, cx);
     this.requests(cx);
-    if (!matches(this.origin)) return div().p(14).text_color(theme().muted)
+    if (!this.matches(this.origin)) return div().p(14).text_color(theme().muted)
       .child("Open a file from Git or Diff for this terminal.");
     this.arrived(cx);
     this.tell(cx);

@@ -20,13 +20,13 @@ const groups = {
   "Stashes": { "Rename stash":["Stash number","Message"], "Apply stash with index":["Stash number"], "Branch from stash":["Stash number","New branch"], ...Object.fromEntries(["Stash tracked","Stash staged","Stash keep index","Stash untracked too","Stash file"]
     .map(name => [name,[name==="Stash file"?file:null,"Optional message"]]))},
   "Merge and resolve": {
-    Conflicts:[], Merge:[revision], "Fast forward":[revision], Rebase:[revision],
+    Conflicts:[], Merge:[revision], "Fast forward":[revision], Rebase:[revision], "Rebase onto":["Excluded base","Destination revision"],
     "Resolve block":[file,"Block number · blank to list","ours, theirs or both"], "Take ours":[file], "Take theirs":[file], "Mark resolved":[file], Continue:[], Skip:[], Abort:[],
   },
   "Commits": {
-    Undo:[], Redo:[], "Co-author":["Name <email>"],
+    Undo:["Steps · blank for one"], Redo:["Steps · blank for one"], "Co-author":["Name <email>"],
     "Interactive rebase":["Excluded base or --root","Plan · blank to list commits","New message for reword"],
-    "Cherry-pick":[revision], Revert:[revision], "Fixup commit":[revision], Amend:["New HEAD message"],
+    "Cherry-pick":[revision], Revert:[revision], "Fixup commit":[revision], "Amend old commit":[revision], Amend:["New HEAD message"],
     "Set author":["Name <address@example.com>"], "Reset author":[],
     Compare:["From revision","To revision"], Reflog:[],
     ...Object.fromEntries(["soft","mixed","hard","keep","merge"].map(mode=>["Reset "+mode,[revision]])),
