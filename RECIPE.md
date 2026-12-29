@@ -12,12 +12,12 @@ On Linux with Python 3.9+, glibc and a filesystem supporting renameat2 exchange,
 export HERDR_APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 python3 install.py
 npm test
-for mod in agents-workers sheet-tabs-orchestration git-panel git-diff file-editor git-dock; do
+for mod in agents-workers sheet-tabs-orchestration git-panel git-diff file-editor git-dock personal-files; do
   herdr-app check "$HERDR_APP_HOME/mods/$mod" || break
 done
 ```
 
-The installer discovers every direct `layouts/*.json` file and links the six mod directories. Each project layout gets a regular runtime file at `$HERDR_APP_HOME/layouts/<name>.json` and a byte-for-byte baseline at `$HERDR_APP_HOME/.personal-install/<name>.json`. The existing herdr-personal baseline stays in place. Edit project files and rerun the command to update. Removing a project layout leaves its runtime copy and baseline alone. Keep the checkout in place for linked mods.
+The installer discovers every direct `layouts/*.json` file and links the seven mod directories. Each project layout gets a regular runtime file at `$HERDR_APP_HOME/layouts/<name>.json` and a byte-for-byte baseline at `$HERDR_APP_HOME/.personal-install/<name>.json`. The existing herdr-personal baseline stays in place. Edit project files and rerun the command to update. Removing a project layout leaves its runtime copy and baseline alone. Keep the checkout in place for linked mods.
 
 Choose unused names. The installer reserves main, terminals, win98 and herdr-skillshare. It rejects terminal bindings anywhere in source JSON, unmanaged runtime files (even identical copies), layout symlinks, unowned saved layout preferences and conflicting mod destinations. All layouts and mods are checked before publishing any changes. A runtime edit or legacy terminal binding in one layout blocks the entire batch.
 

@@ -1,11 +1,14 @@
 # Personal Herdr workspace
 
-[herdr-personal](layouts/herdr-personal.json) defines a desktop layout with Files, Subagent, Git and Changes. Put additional personal layouts in `layouts/*.json`. Run `python3 install.py` to link the six custom mods and synchronize each layout to its own regular runtime file. A conflict in any layout blocks the whole update. [Install, update or recover the links](RECIPE.md).
+[herdr-personal](layouts/herdr-personal.json) defines a desktop layout with Files, Subagent, Git and Changes. Put additional personal layouts in `layouts/*.json`. Run `python3 install.py` to link the seven custom mods and synchronize each layout to its own regular runtime file. A conflict in any layout blocks the whole update. [Install, update or recover the links](RECIPE.md).
 
 - The left Agents list is a quick action for `working`, `blocked`, and `idle` agents and reported orchestration descendants in those states. Select a row to focus its pane or preview an unkept subagent; `done` and unreported statuses are omitted.
 - `agents-workers` shows one orchestration tree per space in Subagent. The first tab containing a terminal is the root tab. Its first terminal pane remains the orchestrator across focus and split rearrangements. Select the root or a kept child to focus its exact pane. Unkept children open in a terminal preview.
 - Only live core terminals connected by exact parent addresses appear below a root. A missing link, dead intermediate or another space’s tab ends that branch. Names, titles and status come from Herdr. An unrelated agent, a shared directory or a model-internal task supplies no parent link.
 - `sheet-tabs-orchestration` shows available panel buttons and remembers the choice for each layout and space.
+- `personal-files` opens selected files in a tabbed editor pane beside the active terminal. Use **Save** to write edits; files changed elsewhere require conflict resolution. The editor retains drafts per Herdr tab.
+- **Vim** opens the selected text file in a separate Neovim pane; click **Vim** again to park it and once more to restore its buffer. Save native drafts before opening Neovim. The two editors have separate buffers: use `:w` in Neovim, and resolve any outside-change warning before saving either buffer. Neovim must be installed on the file's machine.
+- Parking leaves Neovim running in herdr-core; it does not save the buffer. Save before closing its pane, stopping the core or restarting the machine. Parked sessions can outlive their Herdr tab and appear in `hc ls`.
 - [git-dock](mods/git-dock/README.md) hosts `git-panel`, `git-diff` and `file-editor`. Use **Git → Operations** for selective staging, integration, history editing and worktree management. Git and Python 3 run on the repository machine.
 
 The separate `herdr-skillshare` layout and Skillshare mod stay in Herdr's config. Layouts share the same live spaces and terminals. Preferences, credentials, sessions, panel choices and window geometry stay local.

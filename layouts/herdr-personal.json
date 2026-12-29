@@ -356,7 +356,7 @@
                           "id": "files",
                           "type": "block",
                           "content": {
-                            "mod": "files",
+                            "mod": "personal-files",
                             "props": {
                               "bare": true
                             }

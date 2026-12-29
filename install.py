@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-MODS = "agents-workers sheet-tabs-orchestration git-panel git-diff file-editor git-dock".split()
+MODS = "agents-workers sheet-tabs-orchestration git-panel git-diff file-editor git-dock personal-files".split()
 RESERVED = {"main", "terminals", "win98", "herdr-skillshare"}
 
 
