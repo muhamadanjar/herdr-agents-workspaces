@@ -2,7 +2,7 @@
 
 Use a Herdr desktop installation with the terminal block API described in `~/.config/herdr-app/herdr.d.ts`. Read its `AGENTS.md` first. Start Herdr once to install shipped dependencies including sheet-side, sheet-pane, files, changes and workspace-chrome. Keep those installed.
 
-Use Git and the Herdr core CLI (`hc`) on PATH, plus Python 3.9+ on each repository machine for Git Operations. Node and npm run the tests without installing packages. Editor preview helpers use Python 3 and some spreadsheets need python-calamine. Forge integrations and AI writers are optional. The Codex writer uses the OpenAI provider directly. See the [dock guide](mods/git-dock/README.md) for permissions and third-party attribution. Retain LICENSE and NOTICE in git-panel, git-diff and file-editor.
+Use Git and the Herdr core CLI (`hc`) on PATH, plus Python 3.9+ on each repository machine for Git Operations. Agent Usage requires Node.js 18+ on machines whose usage is collected. Node and npm run the tests without installing packages. Editor preview helpers use Python 3 and some spreadsheets need python-calamine. Forge integrations and AI writers are optional. The Codex writer uses the OpenAI provider directly. See the [dock guide](mods/git-dock/README.md) for permissions and third-party attribution. Retain LICENSE and NOTICE in the adapted mods.
 
 ## Install and update
 
@@ -12,7 +12,7 @@ On Linux with Python 3.9+, glibc and a filesystem supporting renameat2 exchange,
 export HERDR_APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 python3 install.py
 npm test
-for mod in agents-workers sheet-tabs-orchestration git-panel git-diff file-editor git-dock personal-files; do
+for mod in agents-workers agent-usage sheet-tabs-orchestration git-panel git-diff file-editor git-dock personal-files; do
   herdr-app check "$HERDR_APP_HOME/mods/$mod" || break
 done
 ```
@@ -28,6 +28,8 @@ If synchronization stops, compare the snapshot, runtime and project JSON with di
 ## Independent layouts
 
 Use a separate regular runtime file for each custom layout. For a variant, duplicate project JSON under a new name, edit the direct children of panel-body and keep its active ID valid. Run `python3 install.py` once for all variants, then switch layouts in Herdr. Keep git-toolbar and the three git-modes children together if including Git. The tab row stores space choices in mod localStorage under `panels:<layout name>`. Null means closed. Legacy panels remain available to seed unseen spaces. Files and Changes also respect workspace preferences.
+
+The **Usage** panel beside Files uses [Agent Usage](https://github.com/stefanoginella/herdr-powertools/tree/044d10d6dd30eca6675072d926757368a66eaf01/packages/agent-usage). It reads local agent session histories and can collect from connected machines. Quota checks that contact providers require separate permission in Usage settings; they are off by default. History is stored under `~/.local/state/herdr-usage/`.
 
 Leave shipped files, Skillshare, settings, data/, layouts/.state/, view.json, window files, credentials and core sessions in their original homes.
 
