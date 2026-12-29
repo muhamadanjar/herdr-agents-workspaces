@@ -21,7 +21,7 @@ test("panel selection survives layout remounts and preserves legacy spaces", () 
   const sync = (id, active) => {
     shown = active;
     tabs.syncPanel({ id }, { hidden: !active }, { active },
-      layout === "full" ? ["git-dock", "changes"] : ["subagent"]);
+      layout === "full" ? ["agent-usage", "git-dock", "changes"] : ["subagent"]);
     return shown;
   };
   tabs.savePanel("a", "git-dock");
@@ -31,6 +31,8 @@ test("panel selection survives layout remounts and preserves legacy spaces", () 
   layout = "full";
   assert.equal(sync("a", null), "git-dock");
   assert.equal(sync("b", "git-dock"), "changes");
+  tabs.savePanel("c", "agent-usage");
+  assert.equal(sync("c", "git-dock"), "agent-usage");
   tabs.savePanel("a", null);
   assert.equal(sync("a", "changes"), null);
   assert.equal(data.get("panels"), legacy);

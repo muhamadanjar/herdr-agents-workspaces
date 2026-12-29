@@ -371,6 +371,13 @@
                           }
                         },
                         {
+                          "id": "agent-usage",
+                          "type": "block",
+                          "content": {
+                            "mod": "agent-usage"
+                          }
+                        },
+                        {
                           "id": "subagent",
                           "type": "block",
                           "content": {

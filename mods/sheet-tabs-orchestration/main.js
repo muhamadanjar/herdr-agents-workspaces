@@ -266,8 +266,8 @@ export default class Tabs extends View {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
-    const widths = { files: 64, issues: 72, subagent: 92, "git-dock": 58, changes: 86 };
-    const allowedPanels = [...(shared("workspace.panels") ?? ["files", "changes"]), "issues", "subagent", "git-dock"];
+    const widths = { files: 64, "agent-usage": 88, issues: 72, subagent: 92, "git-dock": 58, changes: 86 };
+    const allowedPanels = [...(shared("workspace.panels") ?? ["files", "changes"]), "agent-usage", "issues", "subagent", "git-dock"];
     const enabled = Object.keys(widths).filter(id => allowedPanels.includes(id) &&
       panel && body?.children?.some(child => child.id === id));
     const windows = w?.platform === "windows";
@@ -402,6 +402,7 @@ export default class Tabs extends View {
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("issues"), el => el.child(panelButton("issues", "Issues", "mods/issues/issues.svg")))
+        .when(panelIcons && enabled.includes("agent-usage"), el => el.child(panelButton("agent-usage", "Usage", "mods/sheet-tabs-orchestration/usage.svg")))
         .when(panelIcons && enabled.includes("subagent"), el => el.child(panelButton("subagent", "Subagent", "mods/workspace-chrome/layers.svg")))
         .when(panelIcons && enabled.includes("git-dock"), el => el.child(panelButton("git-dock", "Git", "mods/workspace-chrome/git-branch.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
