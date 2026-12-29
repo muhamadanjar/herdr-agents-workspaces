@@ -2,7 +2,7 @@
 
 Use a Herdr desktop installation with the terminal block API described in `~/.config/herdr-app/herdr.d.ts`. Read its `AGENTS.md` first. Start Herdr once to install shipped dependencies including sheet-side, sheet-pane, files, changes and workspace-chrome. Keep those installed.
 
-Use Git and the Herdr core CLI (`hc`) on PATH, plus Python 3.9+ on each repository machine for Git Operations. Node and npm run the tests without installing packages. Editor preview helpers use Python 3 and some spreadsheets need python-calamine. Forge integrations and AI writers are optional. The Codex writer uses the OpenAI provider directly. See the [dock guide](mods/git-dock/README.md) for permissions and third-party attribution. Retain LICENSE and NOTICE in git-panel, git-diff and file-editor.
+Use Git and the Herdr core CLI (`hc`) on PATH, plus Python 3.9+ on each repository machine for Git Operations. Agent Usage requires Node.js 18+ on machines whose usage is collected. Node and npm run the tests without installing packages. Editor preview helpers use Python 3 and some spreadsheets need python-calamine. Forge integrations and AI writers are optional. The Codex writer uses the OpenAI provider directly. See the [dock guide](mods/git-dock/README.md) for permissions and third-party attribution. Retain LICENSE and NOTICE in the adapted mods.
 
 ## Install and update
 
@@ -12,12 +12,12 @@ On Linux with Python 3.9+, glibc and a filesystem supporting renameat2 exchange,
 export HERDR_APP_HOME="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 python3 install.py
 npm test
-for mod in agents-workers sheet-tabs-orchestration git-panel git-diff file-editor git-dock; do
+for mod in agents-workers agent-usage sheet-tabs-orchestration git-panel git-diff file-editor git-dock; do
   herdr-app check "$HERDR_APP_HOME/mods/$mod" || break
 done
 ```
 
-The installer discovers every direct `layouts/*.json` file and links the six mod directories. Each project layout gets a regular runtime file at `$HERDR_APP_HOME/layouts/<name>.json` and a byte-for-byte baseline at `$HERDR_APP_HOME/.personal-install/<name>.json`. The existing herdr-personal baseline stays in place. Edit project files and rerun the command to update. Removing a project layout leaves its runtime copy and baseline alone. Keep the checkout in place for linked mods.
+The installer discovers every direct `layouts/*.json` file and links the seven mod directories. Each project layout gets a regular runtime file at `$HERDR_APP_HOME/layouts/<name>.json` and a byte-for-byte baseline at `$HERDR_APP_HOME/.personal-install/<name>.json`. The existing herdr-personal baseline stays in place. Edit project files and rerun the command to update. Removing a project layout leaves its runtime copy and baseline alone. Keep the checkout in place for linked mods.
 
 Choose unused names. The installer reserves main, terminals, win98 and herdr-skillshare. It rejects terminal bindings anywhere in source JSON, unmanaged runtime files (even identical copies), layout symlinks, unowned saved layout preferences and conflicting mod destinations. All layouts and mods are checked before publishing any changes. A runtime edit or legacy terminal binding in one layout blocks the entire batch.
 
@@ -28,6 +28,8 @@ If synchronization stops, compare the snapshot, runtime and project JSON with di
 ## Independent layouts
 
 Use a separate regular runtime file for each custom layout. For a variant, duplicate project JSON under a new name, edit the direct children of panel-body and keep its active ID valid. Run `python3 install.py` once for all variants, then switch layouts in Herdr. Keep git-toolbar and the three git-modes children together if including Git. The tab row stores space choices in mod localStorage under `panels:<layout name>`. Null means closed. Legacy panels remain available to seed unseen spaces. Files and Changes also respect workspace preferences.
+
+The **Usage** panel beside Files uses [Agent Usage](https://github.com/stefanoginella/herdr-powertools/tree/044d10d6dd30eca6675072d926757368a66eaf01/packages/agent-usage). It reads local agent session histories and can collect from connected machines. Quota checks that contact providers require separate permission in Usage settings; they are off by default. History is stored under `~/.local/state/herdr-usage/`.
 
 Leave shipped files, Skillshare, settings, data/, layouts/.state/, view.json, window files, credentials and core sessions in their original homes.
 
