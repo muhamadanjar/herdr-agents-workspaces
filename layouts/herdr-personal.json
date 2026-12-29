@@ -363,6 +363,14 @@
                           }
                         },
                         {
+                          "id": "issues",
+                          "type": "block",
+                          "content": {
+                            "mod": "issues",
+                            "props": { "bare": true }
+                          }
+                        },
+                        {
                           "id": "subagent",
                           "type": "block",
                           "content": {
