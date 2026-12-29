@@ -188,6 +188,31 @@ for (const lab of [false, true]) {
   });
 }
 
+test("loads every repository member with the provider role", async () => {
+  for (const lab of [false, true]) {
+    const calls = [];
+    const first = Array.from({ length: 100 }, (_, id) => lab
+      ? { id: id + 1, username: "member-" + id, name: "Member " + id, access_level: 30 }
+      : { id: id + 1, login: "member-" + id, name: "Member " + id, role_name: "write" });
+    const target = { lab, api: async path => {
+      calls.push(path);
+      return path.endsWith("page=1") ? first : [lab
+        ? { id: 101, username: "last", name: "Last", access_level: 40 }
+        : { id: 101, login: "last", name: "Last", role_name: "maintain" }];
+    } };
+    const members = await data.listMembers(target);
+    assert.equal(members.length, 101);
+    assert.deepEqual(members[0], { username: "member-0", name: "Member 0", role: lab ? "Developer" : "Write" });
+    assert.deepEqual(members[100], { username: "last", name: "Last", role: lab ? "Maintainer" : "Maintain" });
+    assert.match(calls[0], lab ? /^members\/all\?per_page=100&page=1$/ : /^collaborators\?per_page=100&page=1$/);
+    assert.match(calls[1], /page=2$/);
+  }
+});
+
+test("rejects malformed repository member data", async () => {
+  await assert.rejects(data.listMembers({ lab: false, api: async () => [{ id: 1 }] }), /member data/);
+});
+
 test("refuse ambiguous focus, unsafe paths, missing remotes and forged hosts", async t => {
   const f = fixture(t, true);
   for (const input of ["file:///dir/project", "git@-evil.test:a/b", "git@bad..host:g/p", "https://host.test/g/../p",
@@ -302,6 +327,30 @@ function panel(f) {
     },
   };
 }
+
+test("Members is project-scoped and Boards opens the issue board modal", async t => {
+  const f = fixture(t, true), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  f.respond = path => path.includes("members/all") ? [{ id: 1, username: "anjar", name: "Anjar", access_level: 40 }]
+    : path.includes("state=closed") ? [] : path.includes("state=") ? [glIssue(7)] : [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-members")(cx);
+  await settle();
+  const members = draw().join(" ");
+  assert.ok(members.includes("Anjar") && members.includes("@anjar") && members.includes("Maintainer"), members);
+  actions.get("section-issues")(cx);
+  draw();
+  assert.equal(ui.section, "issues");
+  actions.get("boards")(cx);
+  await settle();
+  assert.equal(p.modal?.kind, "board");
+  assert.ok(draw().includes("Open  1"));
+  p.dismiss();
+  await settle();
+  assert.equal(ui.section, "issues");
+});
 
 test("board, nested discussion and explicit submit retain the correct GitLab thread on failure", async t => {
   const f = fixture(t, true);
@@ -581,6 +630,49 @@ test("closing issue details lets the same issue reopen immediately", async t => 
   assert.equal(p.modal?.kind, "detail");
   assert.ok(draw(p.modal).includes("Build docs"));
 });
+
+test("large issue metadata stays compact in the list and complete in its detail", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  const related = number => ({ number, state: "OPEN", title: `Related ${number}`, url: `https://github.com/team/project/issues/${number}`,
+    repository: { nameWithOwner: "team/project" } });
+  const issue = ghIssue(7);
+  issue.blockedBy.nodes = [1, 2, 3, 4, 5].map(related);
+  issue.blocking.nodes = [6, 7, 8, 9, 10].map(related);
+  issue.assignees.nodes = [1, 2, 3, 4, 5].map(n => ({ login: `dev${n}` }));
+  issue.labels.nodes = Array.from({ length: 8 }, (_, n) => ({ name: `area:label-${n}`, color: "ff0000" }));
+  f.respond = path => path === "graphql" ? graph([issue]) : [];
+  ui.refresh(cx);
+  await settle();
+  const list = draw(ui).join(" ");
+  assert.ok(list.includes("#1") && list.includes("#3") && list.includes("+2"), list);
+  assert.ok(!list.includes("#5"), list);
+  assert.ok(list.includes("label-0") && list.includes("label-2") && list.includes("+5"), list);
+  assert.ok(!list.includes("label-7"), list);
+  actions.get("issue-7")(cx);
+  await settle();
+  const detail = draw().join(" ");
+  assert.ok(detail.includes("#5") && detail.includes("#10") && detail.includes("area:label-7"), detail);
+});
+test("a full issues page renders all rows with bounded relationship links", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  const related = number => ({ number, state: "OPEN", title: `Related ${number}`, url: `https://github.com/team/project/issues/${number}`,
+    repository: { nameWithOwner: "team/project" } });
+  const issues = Array.from({ length: 100 }, (_, n) => {
+    const issue = ghIssue(n + 1);
+    issue.blockedBy.nodes = [1, 2, 3, 4, 5].map(k => related(1000 + n * 5 + k));
+    return issue;
+  });
+  f.respond = path => path === "graphql" ? graph(issues) : [];
+  ui.refresh(cx);
+  await settle();
+  draw(ui);
+  assert.ok(actions.has("issue-100"));
+  assert.ok(actions.has("by-100-#1496"));
+  assert.ok(!actions.has("by-100-#1500"));
+});
+
 
 test("board preserves thread across host dismissal, refreshes a submitted reply after close and moves cards", async t => {
   const f = fixture(t, true), p = panel(f);

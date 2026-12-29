@@ -244,6 +244,19 @@ export async function listLabels(target) {
   });
 }
 
+export async function listMembers(target) {
+  const levels = { 5: "Minimal Access", 10: "Guest", 15: "Planner", 20: "Reporter", 30: "Developer", 40: "Maintainer", 50: "Owner" };
+  return (await pages(target, target.lab ? "members/all" : "collaborators")).map(member => {
+    const username = target.lab ? member?.username : member?.login;
+    const rawRole = target.lab ? levels[member?.access_level] : member?.role_name;
+    if (typeof username !== "string" || !username || typeof rawRole !== "string" || !rawRole) {
+      throw new Error("Invalid member data.");
+    }
+    const role = rawRole[0].toUpperCase() + rawRole.slice(1);
+    return { username, name: typeof member.name === "string" && member.name ? member.name : username, role };
+  });
+}
+
 export async function createLabel(target, { name, color = "1d76db", description = "" }) {
   if (target.lab && name.includes(",")) throw new Error("Cannot assign comma-separated label names.");
   await target.api("labels", "POST", { name, color: target.lab ? "#" + color : color, description });

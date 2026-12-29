@@ -5,7 +5,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, openOverlay, closeOverlay, run, checking, keys, knownAgents, notify, shared, setShared } from "herdr";
 import { fetchIssues, discussion, reply, createIssue, changeState, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, areaOf, typeOf,
-  priorityLabel, priorityLevels, listLabels, createLabel, addLabel, addListed, addPriority, removeLabel, tidyBody, branchFor, startArgs, START_TEXT,
+  priorityLabel, priorityLevels, listLabels, listMembers, createLabel, addLabel, addListed, addPriority, removeLabel, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
 import Menu, { token, waiting, take } from "./menu.js";
 import * as C from "./controls.js";
@@ -138,7 +138,8 @@ export default class Issues extends View {
     this.asking = null;
     this.picking = null; this.catalog = null;
     this.conversations = new Map(); this.replies = new Map();
-    this.mode = "open"; this.depth = 1; this.more = false;
+    this.mode = "open"; this.section = "issues"; this.members = null; this.membersError = null; this.membersLoading = false; this.membersTarget = null;
+    this.depth = 1; this.more = false;
     this.target = null; this.session = {}; this.ticket = null;
     // Starting an agent on an issue. `startWith`: the agent and the place chosen last ({ agent: its
     // key, place: "tab" | "worktree" }), kept for every repository; null until one is chosen.
@@ -329,6 +330,7 @@ export default class Issues extends View {
       this.board.session = this.session;
     }
     this.target = this.repo = this.root = this.on = this.catalog = null;
+    this.members = this.membersError = this.membersTarget = null; this.membersLoading = false;
     this.issues = []; this.ranked = this.more = false; this.depth = 1;
     this.failed.clear(); this.conversations.clear();
     this.stopPicking(); this.clearSearch();
@@ -423,6 +425,47 @@ export default class Issues extends View {
       }
     });
   }
+
+  switchSection(section, cx) {
+    if (this.detail || this.board || this.section === section) return;
+    this.section = section;
+    if (section === "members") this.loadMembers(cx);
+    cx.notify();
+  }
+
+  loadMembers(cx, force = false) {
+    const target = this.target, session = this.session;
+    if (!target || this.membersLoading || (!force && this.membersTarget === target && this.members !== null)) return;
+    this.membersTarget = target;
+    this.membersLoading = true;
+    this.membersError = null;
+    cx.spawn(async cx => {
+      try {
+        const members = await listMembers(target);
+        if (this.target === target && this.session === session) this.members = members;
+      } catch (e) {
+        if (this.target === target && this.session === session) this.membersError = e.message;
+      } finally {
+        if (this.target === target && this.session === session) {
+          this.membersLoading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  membersView(t) {
+    const rows = this.members ?? [];
+    return v_flex().id("issues-members").flex_1().min_h(0).overflow_y_scroll().p(12).gap(6)
+      .when(this.membersLoading, el => el.child(C.message(t, "Loading project members…")))
+      .when(Boolean(this.membersError), el => el.child(C.message(t, this.membersError, true)))
+      .when(!this.membersLoading && !this.membersError && rows.length === 0, el => el.child(C.message(t, "No project members found.")))
+      .children(rows.map(member => h_flex().flex_none().min_h(34).items_center().gap(8).px(10).rounded(6).border_1().border_color(t.border)
+        .child(div().flex_1().min_w(0).child(div().truncate().font_medium().child(member.name))
+          .child(div().truncate().text_color(t.dim).text_size(11).child("@" + member.username)))
+        .child(div().flex_none().text_color(t.dim).child(member.role))));
+  }
+
 
   switchMode(mode, cx) {
     if (this.detail || this.board) return;
@@ -1347,27 +1390,33 @@ export default class Issues extends View {
 
   // What an issue waits on and holds up, who has it, its type and its labels: one quiet line under
   // its title. The labels keep their names: as colors alone they said too little.
+  // A page can have 100 issues; rows stay bounded, while the detail keeps every marker.
   marks(i, t, open) {
-    const out = [], name = d => `${d.elsewhere ?? ""}#${d.number}`;
-    const related = (key, word, list, color, tip) => h_flex().min_w(0).flex_wrap().items_center()
-      .child(div().mr(1).text_color(color).child(word))
-      .children(list.map(d => this.link(`${key}-${i.number}-${name(d)}`, d, t, tip(d))));
+    const out = [], name = d => `${d.elsewhere ?? ""}#${d.number}`, visible = list => open ? list : list.slice(0, 3);
+    const related = (key, word, list, color, tip) => {
+      const shown = visible(list);
+      return h_flex().min_w(0).flex_wrap().items_center()
+        .child(div().mr(1).text_color(color).child(word))
+        .children(shown.map(d => this.link(`${key}-${i.number}-${name(d)}`, d, t, tip(d))))
+        .when(shown.length < list.length, el => el.child(div().flex_none().text_color(t.dim).child(`+${list.length - shown.length}`)));
+    };
     if (i.blockedBy.length) out.push(related("by", "waits on", i.blockedBy, t.blocked, d => `Can start once ${name(d)} ${d.title} is done`));
     if (i.blocking.length) out.push(related("blk", "blocks", i.blocking, t.muted, d => `${name(d)} ${d.title} waits on this one`));
     if (i.parent) out.push(related("up", "parent", [i.parent], t.muted, d => d.title));
     if (i.sub) out.push(div().id(`sub-${i.number}`).flex_none().text_color(i.sub.completed === i.sub.total ? t.done : t.muted)
       .tooltip("Sub-issues done/total").child(`sub ${i.sub.completed}/${i.sub.total}`));
-    // The open pull requests that close it: the number opens it on GitHub, then what it needs most.
-    // The dialog lists them with their titles (`pull`).
-    for (const p of open ? [] : i.pulls ?? []) out.push(h_flex().flex_none().items_center()
+    for (const p of visible(open ? [] : i.pulls ?? [])) out.push(h_flex().flex_none().items_center()
       .child(div().mr(1).text_color(t.muted).child("PR"))
       .child(this.link(`pr-${i.number}-${name(p)}`, p, t, `Open the pull request on GitHub: ${p.title}`, true))
       .child(div().ml(1).text_color(this.pullColor(p.state, t)).child(PULL_WORDS[p.state] ?? p.state)));
-    for (const a of i.assignees) out.push(div().flex_none().text_color(t.muted).child(`@${a}`));
-    // A GitHub issue type is plain text: it has no color here.
+    const people = visible(i.assignees);
+    for (const a of people) out.push(div().flex_none().text_color(t.muted).child(`@${a}`));
+    if (people.length < i.assignees.length) out.push(div().flex_none().text_color(t.dim).child(`+${i.assignees.length - people.length}`));
     if (i.issueType && (open || this.shownView !== "type")) out.push(div().flex_none().text_color(t.muted).child(i.issueType));
-    for (const l of open ? i.labels : this.labelsOf(i)) out.push(h_flex().min_w(0).gap(4).items_center().text_color(t.muted)
+    const labels = open ? i.labels : this.labelsOf(i), shown = visible(labels);
+    for (const l of shown) out.push(h_flex().min_w(0).gap(4).items_center().text_color(t.muted)
       .child(this.dot(l.color, t)).child(div().min_w(0).whitespace_normal().child(l.name)));
+    if (shown.length < labels.length) out.push(div().flex_none().text_color(t.dim).child(`+${labels.length - shown.length}`));
     return out;
   }
 
@@ -1803,10 +1852,23 @@ export default class Issues extends View {
 
     // Built before the rows: Tab takes the controls in the order they are built.
     const refresh = C.icon(t, "issues-refresh", `mods/${MOD}/refresh.svg`, this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh",
-      cx => this.refresh(cx, true), { name: "Refresh", spin: this.loading });
+      cx => { this.refresh(cx, true); if (this.section === "members") this.loadMembers(cx, true); }, { name: "Refresh", spin: this.loading });
+    const sections = h_flex().flex_none().gap(4).px(10).pb(6).items_center()
+      .children(["issues", "members"].map(section => C.tool(t, "section-" + section, section === "issues" ? "Issues" : "Members",
+        cx => this.switchSection(section, cx), { on: this.section === section })));
+    if (this.section === "members") return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
+      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .child(h_flex().h(32).flex_none().pl(14).pr(8).gap(2).items_center()
+        .child(div().flex_none().font_medium().child("Issues"))
+        .child(div().flex_1().min_w(0).truncate().text_right().px(6).text_color(t.dim).child(this.repo ? (this.on ?? "Local") + " · " + this.repo : ""))
+        .child(refresh))
+      .child(sections)
+      .child(this.membersView(t));
     const draft = this.drafts.get(0);
     const modes = h_flex().flex_none().flex_wrap().gap(4).px(10).pb(6).items_center()
-      .children(["open", "closed", "board"].map(mode => C.tool(t, "mode-" + mode, mode[0].toUpperCase() + mode.slice(1),
+      .child(C.tool(t, "issues-list-mode", "List", cx => this.switchSection("issues", cx), { on: this.section === "issues" }))
+      .child(C.button(t, "boards", "Boards", cx => this.openBoard(cx), { place: "panel", off: !this.target }))
+      .children(["open", "closed"].map(mode => C.tool(t, "mode-" + mode, mode[0].toUpperCase() + mode.slice(1),
         cx => this.switchMode(mode, cx), { on: this.mode === mode })))
       .child(div().flex_1())
       .child(C.button(t, "new", "+ New", cx => {
@@ -1847,6 +1909,7 @@ export default class Issues extends View {
         .child(div().flex_none().font_medium().child("Issues"))
         .child(div().flex_1().min_w(0).truncate().text_right().px(6).text_color(t.dim).child(this.repo ? (this.on ?? "Local") + " · " + this.repo : ""))
         .child(refresh))
+      .child(sections)
       .child(modes)
       .when(!!this.receipt, el => el.child(div().flex_none().px(14).pb(6).text_color(t.ansi2).child(this.receipt)))
       // How the list is grouped, the search, and what is in it.
