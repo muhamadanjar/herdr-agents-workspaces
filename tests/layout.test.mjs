@@ -21,7 +21,7 @@ test("panel selection survives layout remounts and preserves legacy spaces", () 
   const sync = (id, active) => {
     shown = active;
     tabs.syncPanel({ id }, { hidden: !active }, { active },
-      layout === "full" ? ["git-dock", "changes"] : ["subagent"]);
+      layout === "full" ? ["agent-usage", "git-dock", "changes"] : ["subagent"]);
     return shown;
   };
   tabs.savePanel("a", "git-dock");
@@ -31,6 +31,8 @@ test("panel selection survives layout remounts and preserves legacy spaces", () 
   layout = "full";
   assert.equal(sync("a", null), "git-dock");
   assert.equal(sync("b", "git-dock"), "changes");
+  tabs.savePanel("c", "agent-usage");
+  assert.equal(sync("c", "git-dock"), "agent-usage");
   tabs.savePanel("a", null);
   assert.equal(sync("a", "changes"), null);
   assert.equal(data.get("panels"), legacy);
@@ -58,6 +60,7 @@ test("root close, split swap and moves across the root are scoped to personal", 
   assert.equal(allowed("tab.move", {id:"b", index:4}), true);
   assert.equal(allowed("tab.move", {id:"a", by:1}), false);
   assert.equal(allowed("tab.close", {id:"other"}), false);
+  assert.equal(allowed("tab.close", {id:"mod"}), true);
   assert.equal(allowed("terminal.park", {terminal:"term-a"}), false);
   assert.equal(allowed("pane.close", {pane:"split"}), true);
   for (const action of ["closePane","closeTab","swap:left"]) shortcut(action);
@@ -67,4 +70,29 @@ test("root close, split swap and moves across the root are scoped to personal", 
   assert.deepEqual(calls, ["pane.close","tab.close","pane.swap"]);
   layout = "main";
   assert.equal(allowed("tab.close", {id:"a"}), true);
+});
+
+test("palette stays usable with many spaces while protecting the orchestration tab", () => {
+  const guards = read("mods/sheet-tabs-orchestration/guards.js")
+    .replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  const palette = read("mods/sheet-tabs-orchestration/palette.js")
+    .replace(/^import .*$/gm, "").replace(/^export /gm, "").replace("default class Palette", "class Palette");
+  const many = Array.from({ length: 1000 }, (_, i) => ({
+    tabs: [{ id: `tab-${i}` }]
+  }));
+  const panes = many.map((_, i) => ({ tab: `tab-${i}`, pane: `pane-${i}`, terminal: `term-${i}` }));
+  const commands = [{ name: "tab.close", args: [] }, ...Array.from({ length: 300 }, (_, i) => ({
+    name: `app.action${i}`, args: [], about: ""
+  }))];
+  const result = runInNewContext(`${guards}\n${palette}\n
+    const p = new Palette();
+    p.mods = []; p.recent = []; p.query = "";
+    p.rows().map(row => row.e.name);
+  `, {
+    spaces: () => many, panes: () => panes, focused: () => panes[0],
+    shared: k => k === "layout" ? "herdr-personal" : {}, commands: () => commands,
+    layouts: () => [], themes: () => [], settings: () => ({}), win: () => ({})
+  }, { timeout: 2000 });
+  assert.ok(result.includes("app.action299"));
+  assert.equal(result.includes("tab.close"), false);
 });

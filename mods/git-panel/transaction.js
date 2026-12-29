@@ -29,7 +29,7 @@ def oid(ref):
 # These commands can check out intermediate trees or run destructive cleanup.
 # Collect the trees and replay ranges below before allowing local obstructions.
 tree_writes = {
-    "Rebase","Rebase onto","Interactive rebase","Cherry-pick","Revert","Merge","Fast forward",
+    "Rebase","Rebase onto","Interactive rebase","Amend old commit","Cherry-pick","Revert","Merge","Fast forward",
     "Flow start","Flow integrate","Pull ff","Pull merge","Pull rebase",
     "Continue","Abort","Skip","Start bisect","Mark good","Mark bad","Skip revision","End bisect",
     "Apply stash with index","Branch from stash","Stash tracked","Stash staged",
@@ -459,6 +459,21 @@ def main():
         if op=="Revert": trees.extend(oid(t+"^") for t in targets)
         cmd = (["cherry-pick"] if op=="Cherry-pick" else ["revert","--no-edit"])+targets
         preview = git("show","-s","--format=%h %s",*targets).decode(errors="replace")
+    elif op=="Amend old commit":
+        target = oid(a)
+        require(branch and target!=head,"Choose an older commit on the current branch")
+        git("merge-base","--is-ancestor",target,head)
+        require(not git("rev-list","--merges",target+".."+head) and
+                len(git("rev-list","--parents","-1",target).split())<=2,
+                "Amend old commit requires a linear history")
+        require(git("diff","--cached","--name-only") and not git("diff","--name-only"),
+                "Stage changes and remove unstaged tracked changes first")
+        parents = git("rev-list","--parents","-1",target).decode().split()
+        base = parents[1] if len(parents)>1 else "--root"
+        trees.append(target)
+        ranges.append(target+".."+head)
+        preview = "Create a fixup and autosquash into "+target+"\n"+git("diff","--cached","--stat").decode()
+        cmd = ["commit","--fixup="+target]
     elif op=="Rebase onto":
         base,target = oid(a),oid(b)
         require(branch and base!=head and base!=target,"Choose a local branch, an older excluded base and a different destination")
@@ -648,6 +663,13 @@ open(path,'w').writelines(lines)
                 require(not original,"Ignore file disappeared")
                 with write_path.open("xb") as f: f.write(data)
             result = b""
+        elif op=="Amend old commit":
+            result = git(*cmd)
+            env["GIT_SEQUENCE_EDITOR"] = "true"
+            try:
+                result += git("rebase","-i","--autosquash","--no-autostash","--no-update-refs",base)
+            except ValueError as error:
+                raise ValueError("Fixup commit created; inspect status and continue or abort rebase: "+str(error))
         else: result = git(*cmd,data=data)
     return {"text":"Completed "+op+"\n"+result.decode(errors="replace")+git("status","-sb").decode(errors="replace")}
 

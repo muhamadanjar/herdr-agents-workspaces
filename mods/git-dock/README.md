@@ -16,7 +16,7 @@ The reference was the installed LazyGit v0.66.2 binary and its default bindings 
 | Files | File and bulk staging, recovery stash for discard, hunk staging in Diff, Editor | Stage, unstage or permanently discard a hunk or changed line, restore file from revision |
 | Stashes | Save all, inspect, apply, pop, drop | Tracked, staged, keep index, include untracked, one file, restore index, branch from stash |
 | Integration | Fast-forward pull | Merge, fast-forward, rebase, cherry-pick or revert space-separated revisions in order, list conflicts, choose sides or both, mark resolved, continue, skip, abort |
-| Commits | Compose commit, graph, comparisons, authors, file history | Amend, set or reset author, fixup commit, interactive linear, root and merge-preserving rebase, soft/mixed/hard/keep/merge reset, bisect, reflog, revision diff stats |
+| Commits | Compose commit, graph, comparisons, authors, file history | Amend, amend staged changes into an older commit, set or reset author, fixup commit, interactive linear, root and merge-preserving rebase, rebase onto an excluded base, soft/mixed/hard/keep/merge reset, bisect, reflog, revision diff stats |
 | Refs | Create, switch, track and delete branches, create/delete/push tags | Rename branch, set upstream, annotated tag |
 | Network | Fetch all, pull, push, publish upstream | Manage remotes, fetch one, pull by strategy, explicit force-with-lease |
 | Worktrees | Open checked-out branches | List, add detached or on existing branch, move, lock, unlock, remove clean trees |
@@ -30,7 +30,7 @@ The reference was the installed LazyGit v0.66.2 binary and its default bindings 
 
 Python 3.9+ runs a fixed helper on the repository machine through Herdr exec. Git receives argument arrays. Interactive rebase requires an executable temporary directory and Python on PATH. Preview fingerprints the worktree, index, refs, operation state, configuration and changed files. Confirmation repeats these checks. A concurrent writer can still race Git after validation. Large working trees may be slow. Long readouts are truncated and oversized write previews are refused. After an error or timeout inspect Status and Conflicts before retrying. A failed integration may leave a recoverable Git operation in progress.
 
-Operations that can check out intermediate trees or perform cleanup refuse to run while ignored files exist, even if unrelated, because their complete write set cannot be reliably previewed. Hidden `assume-unchanged` or `skip-worktree` files must match the index; linked worktrees and submodules must not contain local files before removal or cleanup.
+Checkout and replay operations check ignored and untracked paths against their target trees and replay ranges; possible collisions are refused. Pull requires fetching and integrating an inspected tip when ignored files exist. Hidden `assume-unchanged` or `skip-worktree` files must match the index; linked worktrees and submodules must not contain local files before removal or cleanup.
 
 ### Additional workflows
 
@@ -38,7 +38,9 @@ Operations that can check out intermediate trees or perform cleanup refuse to ru
 |---|---|---|
 | Interactive merges | Use the listed order and pick, edit or reword. Git generates the merge labels, resets and merge commands. | Git recreates merges and may need conflict resolution again. No moving commits between merge parents or editing merge messages. |
 | Cherry-pick queue | Right-click a graph commit, open Commit operations and queue its SHA. Return to Git and repeat. Cherry-pick fills the revision field in queue order. Edit that list to reorder. | In memory for the same source, branch and HEAD. A conflict uses Continue, Skip or Abort. |
-| Undo and redo | Review the current branch's last two reflog entries. Undo uses reset --keep. Redo requires a preceding Herdr undo. | One previous tip on a clean local branch. No file undo or undo of published changes. |
+| Undo and redo | Choose the number of branch reflog steps and review their targets. Undo and redo use reset --keep. | Requires a clean local branch and continuous files-backed branch reflog. No file undo, checkout traversal or undo of published changes. |
+| Amend old commit | Stage changes, select an older commit and choose Amend old commit. | Linear history only. A fixup commit is created before autosquash; on conflict inspect status and continue or abort rebase. |
+| Rebase onto | Supply an excluded base and destination. | Replays a linear range; tracked changes must be committed or stashed first. |
 | Rename stash | Enter its zero-based number and a one-line message. | Git 2.56 has no stash rename command. On files-backed repositories the helper locks the stash ref and reflog, checks the original bytes and replaces only the selected message. Reftable is unsupported. |
 | Submodules | List recursively, add an HTTPS dependency, initialize, update to the recorded commit, sync URLs or deactivate a clean module. | Plain individual paths. Deactivation keeps registration. No bulk mutation or permanent module deletion. |
 | Git Flow | Start feature, release or hotfix branches. Integrate on the target with a merge commit. Defaults are develop for features/releases and main for hotfixes. | For releases and hotfixes integrate separately into main and develop. Tag and retire the branch separately in Refs. No git-flow executable required. |

@@ -356,10 +356,25 @@
                           "id": "files",
                           "type": "block",
                           "content": {
-                            "mod": "files",
+                            "mod": "personal-files",
                             "props": {
                               "bare": true
                             }
+                          }
+                        },
+                        {
+                          "id": "issues",
+                          "type": "block",
+                          "content": {
+                            "mod": "issues",
+                            "props": { "bare": true }
+                          }
+                        },
+                        {
+                          "id": "agent-usage",
+                          "type": "block",
+                          "content": {
+                            "mod": "agent-usage"
                           }
                         },
                         {

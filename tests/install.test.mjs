@@ -34,6 +34,8 @@ const read = path => readFileSync(path, "utf8");
 test("concurrent first installs and updates retain independent snapshots and backups", async t => {
   const { home, install, source, second, runtime, work, saved, other } = fixture(t);
   await Promise.all([install(), install()]);
+  assert.ok(lstatSync(join(home, "mods/issues")).isSymbolicLink());
+  assert.equal(read(join(home, "mods/issues/main.js")), read("mods/issues/main.js"));
   assert.ok(lstatSync(runtime).isFile() && lstatSync(work).isFile());
   const before = read(work);
   const inode = lstatSync(saved).ino;
