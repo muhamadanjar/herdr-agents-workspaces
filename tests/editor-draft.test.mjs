@@ -197,6 +197,26 @@ test("file editor link context menu skips drags, non-links, and stale presses", 
     assert.equal(h.overlays.length, 0, c.name);
     assert.equal(editor.linkContextPress, null, c.name);
   }
+
+test("file editor link context menu skips drag-and-return gestures", async () => {
+  const text = "see https://one.example/a, ftp://files.example/x, and plain words";
+  const targetAt = text.indexOf("https://one.example/a") + 4;
+  const h = linkMenuHarness();
+  const doc = linkMenuDoc(text, { start: targetAt, end: targetAt });
+  const editor = linkMenuEditor(h.Editor, doc);
+  const surface = linkMenuSurface(h, editor, doc);
+  const x = xForOffset(targetAt), press = linkMenuEvent(x, 10);
+  const far = { ...linkMenuEvent(x + 8, 10), pressed_button: "right" };
+  const back = { ...linkMenuEvent(x + 1, 10), pressed_button: "right" };
+  const release = linkMenuEvent(x + 1, 10);
+  linkMenuHitTest(h, doc, release.position.x);
+  surface.down.right(press, h.cx);
+  editor.pointer(far, h.cx);
+  editor.pointer(back, h.cx);
+  surface.up.right(release, h.cx);
+  await h.settle();
+  assert.equal(h.overlays.length, 0);
+  assert.equal(editor.linkContextPress, null);
 });
 
 test("right-click link popup action opens the captured URL after selection changes", async () => {

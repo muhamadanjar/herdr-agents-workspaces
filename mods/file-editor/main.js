@@ -2567,7 +2567,7 @@ export default class FileEditor extends View {
   contextLink(d, e, cx) {
     const press = this.linkContextPress;
     this.linkContextPress = null;
-    if (press?.doc !== d || Math.hypot(e.position.x - press.x, e.position.y - press.y) > 5) return;
+    if (press?.doc !== d || press?.moved || Math.hypot(e.position.x - press.x, e.position.y - press.y) > 5) return;
     cx.spawn(async cx => {
       await step(cx);
       if (!this.docs.includes(d) || !this.shown(d) || d.preview || !d.state) return;
@@ -2583,6 +2583,8 @@ export default class FileEditor extends View {
   // A drag whose release was not seen (outside the window) ends at the first move with no
   // button down.
   pointer(e, cx) {
+    const press = this.linkContextPress;
+    if (press && e.pressed_button === "right" && Math.hypot(e.position.x - press.x, e.position.y - press.y) > 5) press.moved = true;
     const held = e.pressed_button === "left", p = e.local_position, box = e.bounds;
     const drag = this.mediaDrag;
     if (drag) {
