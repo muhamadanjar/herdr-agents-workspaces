@@ -197,6 +197,7 @@ test("file editor link context menu skips drags, non-links, and stale presses", 
     assert.equal(h.overlays.length, 0, c.name);
     assert.equal(editor.linkContextPress, null, c.name);
   }
+});
 
 test("file editor link context menu skips drag-and-return gestures", async () => {
   const text = "see https://one.example/a, ftp://files.example/x, and plain words";
