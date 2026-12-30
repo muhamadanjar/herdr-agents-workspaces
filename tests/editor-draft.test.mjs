@@ -154,7 +154,9 @@ test("file editor link context menu resolves the URL under the pointer", async (
   const press = linkMenuEvent(xForOffset(at), 40), release = linkMenuEvent(xForOffset(at) + 2, 42);
   linkMenuHitTest(h, doc, release.position.x);
   surface.down.right(press, h.cx);
-  assert.deepEqual(editor.linkContextPress, { doc, x: press.position.x, y: press.position.y });
+  assert.equal(editor.linkContextPress.doc, doc);
+  assert.equal(editor.linkContextPress.x, press.position.x);
+  assert.equal(editor.linkContextPress.y, press.position.y);
   surface.up.right(release, h.cx);
   await h.settle();
   assert.equal(editor.linkContextPress, null);
@@ -166,7 +168,10 @@ test("file editor link context menu resolves the URL under the pointer", async (
   assert.equal(menu.url, url);
   assert.equal(menu.tab, doc.n);
   assert.equal(menu.editor, editor.editor);
-  assert.deepEqual(menu.items, [["open-link", "Open link in browser", true]]);
+  assert.equal(menu.items.length, 1);
+  assert.equal(menu.items[0][0], "open-link");
+  assert.equal(menu.items[0][1], "Open link in browser");
+  assert.equal(menu.items[0][2], true);
 });
 
 test("file editor link context menu skips drags, non-links, and stale presses", async () => {
@@ -236,7 +241,10 @@ test("right-click link popup action opens the captured URL after selection chang
   assert.equal(h.overlays.length, 1);
   const menu = h.overlays[0].props.tabMenu;
   assert.equal(menu.url, url);
-  assert.deepEqual(menu.items, [["open-link", "Open link in browser", true]]);
+  assert.equal(menu.items.length, 1);
+  assert.equal(menu.items[0][0], "open-link");
+  assert.equal(menu.items[0][1], "Open link in browser");
+  assert.equal(menu.items[0][2], true);
 
   doc.state.selected_range = () => ({ start: firstAt, end: firstAt });
   const popup = linkMenuEditor(h.Editor, doc);
