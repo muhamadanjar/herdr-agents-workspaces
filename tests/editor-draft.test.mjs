@@ -36,7 +36,8 @@ test("file diff waits for a typing pause before recomputing marks", () => {
   assert.equal(delay, 650);
 });
 
-const RAW = Symbol("raw");
+const RAW = Symbol("raw"), CHAR_PX = 8, TEXT_X0 = 10;
+const xForOffset = at => TEXT_X0 + at * CHAR_PX;
 
 function linkMenuHarness() {
   const source = readFileSync(new URL("../mods/file-editor/main.js", import.meta.url), "utf8")
@@ -46,12 +47,14 @@ function linkMenuHarness() {
   const urlAt = runInNewContext(editSource + "\nurlAt", {});
   const overlays = [], opened = [], closed = [], shared = [], elements = [];
   const element = () => {
-    const raw = { id: null, click: null, children: [] };
+    const raw = { id: null, click: null, down: {}, up: {}, children: [] };
     const el = new Proxy(raw, {
       get(target, prop) {
         if (prop === RAW) return target;
         if (prop === "id") return value => { target.id = value; return el; };
         if (prop === "on_click") return fn => { target.click = fn; return el; };
+        if (prop === "on_mouse_down") return (button, fn) => { target.down[button] = fn; return el; };
+        if (prop === "on_mouse_up") return (button, fn) => { target.up[button] = fn; return el; };
         if (prop === "child") return child => { target.children.push(child?.[RAW] ?? child); return el; };
         if (prop === "children") return kids => {
           for (const kid of kids) target.children.push(kid?.[RAW] ?? kid);
@@ -65,6 +68,8 @@ function linkMenuHarness() {
     elements.push(raw);
     return el;
   };
+  const theme = { popover: "popover", hover: "hover", border: "border",
+    foreground: "foreground", selected: "selected", muted: "muted", dim: "dim" };
   const cx = {
     pending: [],
     spawn: fn => { cx.pending.push(Promise.resolve(fn(cx))); },
@@ -76,17 +81,21 @@ function linkMenuHarness() {
   const Editor = runInNewContext(source + "\nFileEditor", {
     View: class {}, console,
     edit: { urlAt },
+    Editor: { new: () => element() },
     openOverlay: o => overlays.push(o),
     closeOverlay: o => closed.push(o),
     props: () => ({ overlay: "overlay-1" }),
     setShared: (key, value) => shared.push([key, value]),
     notify: () => {},
-    theme: () => ({ popover: "popover", hover: "hover", border: "border",
-      foreground: "foreground", selected: "selected", muted: "muted", dim: "dim" }),
+    app: () => ({ platform: "linux" }),
+    settings: () => ({ font_family: "sans", font_size: 13, zoom: 1 }),
+    previews: { binary: () => false },
+    C: { message: () => element() },
+    theme: () => theme,
     keys: () => [],
     div: element, svg: element, image: element, v_flex: element, h_flex: element,
   });
-  return { Editor, cx, overlays, opened, closed, shared, elements,
+  return { Editor, cx, urlAt, element, theme, overlays, opened, closed, shared, elements,
     settle: () => Promise.all(cx.pending) };
 }
 
@@ -103,20 +112,53 @@ const linkMenuEvent = (x, y) => ({ button: "right", click_count: 1,
 const flattenText = node => (node.children ?? [])
   .map(c => typeof c === "string" ? c : flattenText(c)).join("");
 
+const linkMenuSurface = (h, editor, doc) => {
+  doc.head = null;
+  doc.side.k = 0;
+  doc.side.find = { open: false };
+  doc.side.measuredPdf = null;
+  Object.assign(editor, {
+    cur: doc.side,
+    strip: () => h.element(),
+    acts: () => [],
+    statusBar: () => h.element(),
+  });
+  editor.sideView(h.theme, doc.side, false, 0, h.cx);
+  const surface = h.elements.find(el => el.id === `fe-text-${doc.n}`);
+  assert.ok(surface?.down?.right && surface?.up?.right, "right-button handlers on text surface");
+  return surface;
+};
+
+// Native Editor hit-tests the pointer after dispatch; apply that on the step wait so reading
+// the pre-click caret fails instead of passing by accident.
+const linkMenuHitTest = (h, doc, pointerX) => {
+  const sleep = h.cx.sleep;
+  h.cx.sleep = () => sleep().then(() => {
+    const at = Math.min(doc.text.length, Math.max(0, Math.floor((pointerX - TEXT_X0) / CHAR_PX)));
+    doc.state.selected_range = () => ({ start: at, end: at });
+  });
+};
+
 test("file editor link context menu resolves the URL under the pointer", async () => {
   const h = linkMenuHarness();
   const text = "first https://one.example/a and second https://two.example/b?x=1";
-  const url = "https://two.example/b?x=1";
-  const at = text.indexOf(url) + 6;
-  const doc = linkMenuDoc(text, { start: at, end: at });
+  const firstUrl = "https://one.example/a", url = "https://two.example/b?x=1";
+  const firstAt = text.indexOf(firstUrl) + 6, at = text.indexOf(url) + 6;
+  const doc = linkMenuDoc(text, { start: firstAt, end: firstAt });
   const editor = linkMenuEditor(h.Editor, doc);
+  assert.equal(h.urlAt(text, doc.state.selected_range()), firstUrl);
+  const surface = linkMenuSurface(h, editor, doc);
   const calls = [];
   const openLinkMenu = editor.openLinkMenu;
   editor.openLinkMenu = (d, target) => { calls.push([d, target]); return openLinkMenu.call(editor, d, target); };
-  editor.linkContextPress = { doc, x: 100, y: 40 };
-  editor.contextLink(doc, linkMenuEvent(102, 42), h.cx);
+  const press = linkMenuEvent(xForOffset(at), 40), release = linkMenuEvent(xForOffset(at) + 2, 42);
+  linkMenuHitTest(h, doc, release.position.x);
+  surface.down.right(press, h.cx);
+  assert.deepEqual(editor.linkContextPress, { doc, x: press.position.x, y: press.position.y });
+  surface.up.right(release, h.cx);
   await h.settle();
   assert.equal(editor.linkContextPress, null);
+  assert.deepEqual(doc.state.selected_range(), { start: at, end: at });
   assert.deepEqual(calls, [[doc, url]]);
   assert.equal(h.overlays.length, 1);
   assert.equal(h.overlays[0].kind, "popup");
@@ -129,22 +171,28 @@ test("file editor link context menu resolves the URL under the pointer", async (
 
 test("file editor link context menu skips drags, non-links, and stale presses", async () => {
   const text = "see https://one.example/a, ftp://files.example/x, and plain words";
+  const startAt = text.indexOf("https://one.example/a") + 4;
   const cases = [
-    { name: "drag over 5 px", at: text.indexOf("https://one.example/a") + 4,
-      release: [10, 16], stale: false },
-    { name: "non-link text", at: text.indexOf("plain") + 2,
-      release: [10, 10], stale: false },
-    { name: "unsupported scheme", at: text.indexOf("ftp://files.example/x") + 4,
-      release: [10, 10], stale: false },
-    { name: "stale press", at: text.indexOf("https://one.example/a") + 4,
-      release: [10, 10], stale: true },
+    { name: "drag over 5 px", targetAt: text.indexOf("https://one.example/a") + 4, dx: 0, dy: 6, stale: false },
+    { name: "non-link text", targetAt: text.indexOf("plain") + 2, dx: 0, dy: 0, stale: false },
+    { name: "unsupported scheme", targetAt: text.indexOf("ftp://files.example/x") + 4, dx: 0, dy: 0, stale: false },
+    { name: "stale press", targetAt: text.indexOf("https://one.example/a") + 4, dx: 0, dy: 0, stale: true },
   ];
   for (const c of cases) {
     const h = linkMenuHarness();
-    const doc = linkMenuDoc(text, { start: c.at, end: c.at });
+    const doc = linkMenuDoc(text, { start: startAt, end: startAt });
     const editor = linkMenuEditor(h.Editor, doc);
-    editor.linkContextPress = { doc: c.stale ? { id: 99 } : doc, x: 10, y: 10 };
-    editor.contextLink(doc, linkMenuEvent(c.release[0], c.release[1]), h.cx);
+    if (c.stale) {
+      editor.linkContextPress = { doc: { id: 99 }, x: xForOffset(c.targetAt), y: 10 };
+      editor.contextLink(doc, linkMenuEvent(xForOffset(c.targetAt), 10), h.cx);
+    } else {
+      const surface = linkMenuSurface(h, editor, doc);
+      const press = linkMenuEvent(xForOffset(c.targetAt), 10);
+      const release = linkMenuEvent(xForOffset(c.targetAt) + c.dx, 10 + c.dy);
+      linkMenuHitTest(h, doc, release.position.x);
+      surface.down.right(press, h.cx);
+      surface.up.right(release, h.cx);
+    }
     await h.settle();
     assert.equal(h.overlays.length, 0, c.name);
     assert.equal(editor.linkContextPress, null, c.name);
@@ -154,12 +202,15 @@ test("file editor link context menu skips drags, non-links, and stale presses", 
 test("right-click link popup action opens the captured URL after selection changes", async () => {
   const h = linkMenuHarness();
   const text = "first https://one.example/a and second https://two.example/b?x=1";
-  const firstAt = text.indexOf("https://one.example/a") + 4;
-  const url = "https://two.example/b?x=1";
-  const doc = linkMenuDoc(text, { start: text.indexOf(url) + 4, end: text.indexOf(url) + 4 });
+  const firstUrl = "https://one.example/a", url = "https://two.example/b?x=1";
+  const firstAt = text.indexOf(firstUrl) + 6, at = text.indexOf(url) + 6;
+  const doc = linkMenuDoc(text, { start: firstAt, end: firstAt });
   const editor = linkMenuEditor(h.Editor, doc);
-  editor.linkContextPress = { doc, x: 10, y: 10 };
-  editor.contextLink(doc, linkMenuEvent(10, 10), h.cx);
+  const surface = linkMenuSurface(h, editor, doc);
+  const press = linkMenuEvent(xForOffset(at), 40), release = linkMenuEvent(xForOffset(at), 40);
+  linkMenuHitTest(h, doc, release.position.x);
+  surface.down.right(press, h.cx);
+  surface.up.right(release, h.cx);
   await h.settle();
   assert.equal(h.overlays.length, 1);
   const menu = h.overlays[0].props.tabMenu;
