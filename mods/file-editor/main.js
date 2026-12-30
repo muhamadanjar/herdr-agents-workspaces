@@ -1742,6 +1742,11 @@ export default class FileEditor extends View {
       props: { tabMenu: { editor: this.editor, tab: d.n, items, file } } });
   }
 
+  openLinkMenu(d, url) {
+    openOverlay({ mod: MOD, kind: "popup", width: 268, height: MENU_ROW + 12,
+      props: { tabMenu: { editor: this.editor, tab: d.n, url, items: [["open-link", "Open link in browser", true]] } } });
+  }
+
   renderTabMenu() {
     const t = theme();
     const { editor, tab } = this.menu;
@@ -1752,7 +1757,8 @@ export default class FileEditor extends View {
     };
     const choose = (name, cx) => {
       if (!available(name)) return;
-      if (name === "copy-path" || name === "copy-relative-path") this.copyPath(name === "copy-relative-path", cx);
+      if (name === "open-link") openWeb(this.menu.url, cx);
+      else if (name === "copy-path" || name === "copy-relative-path") this.copyPath(name === "copy-relative-path", cx);
       else setShared(TAB_ACTION, { editor, tab, name });
       closeOverlay(props().overlay);
     };
@@ -2557,6 +2563,21 @@ export default class FileEditor extends View {
     });
   }
 
+  // The native hit test places the caret after right-click dispatch; read it after one step.
+  contextLink(d, e, cx) {
+    const press = this.linkContextPress;
+    this.linkContextPress = null;
+    if (press?.doc !== d || Math.hypot(e.position.x - press.x, e.position.y - press.y) > 5) return;
+    cx.spawn(async cx => {
+      await step(cx);
+      if (!this.docs.includes(d) || !this.shown(d) || d.preview || !d.state) return;
+      const selection = d.state.selected_range();
+      if (selection.start !== selection.end) return;
+      const url = edit.urlAt(d.text, selection);
+      if (url) this.openLinkMenu(d, url);
+    });
+  }
+
   // The pointer moved, anywhere in the window: the line between the sides follows it while it
   // is dragged, and so does a tab that was pressed. `e`'s positions are against the pane's box.
   // A drag whose release was not seen (outside the window) ends at the first move with no
@@ -2743,6 +2764,10 @@ export default class FileEditor extends View {
                 this.linkPress = linkModifier(e) && e.click_count === 1 ? { doc: d, x: e.position.x, y: e.position.y } : null;
               })
               .on_mouse_up("left", (e, cx) => this.sourceLink(d, e, cx))
+              .on_mouse_down("right", e => {
+                this.linkContextPress = { doc: d, x: e.position.x, y: e.position.y };
+              })
+              .on_mouse_up("right", (e, cx) => this.contextLink(d, e, cx))
               .child(Editor.new(d.state).font_family(settings().font_family).text_size(textSize()).flex_1().min_h(0)))
             .when(d.head !== null, el => el.child(this.ruler(t, d))))
       .when(Boolean(d), el => el.child(this.statusBar(t, d.of ?? d, d.n)))
