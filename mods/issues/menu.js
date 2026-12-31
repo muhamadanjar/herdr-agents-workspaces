@@ -51,6 +51,20 @@ export function take(panel) {
 // { section } (a heading, not a choice). `away`: the panel does it, and gives the keyboard to the list
 // or to what the choice opens (main.js, act()).
 export function rows(m) {
+  if (m?.alert && typeof m.url === "string") {
+    const choices = [
+      { label: "Open in browser", icon: "open", key: "O", act: cx => cx.open_url(m.url) },
+      { label: "Copy link", icon: "copy", act: cx => cx.write_to_clipboard(m.url) },
+    ];
+    if ((m.provider !== "GitLab" || m.state === "pending") &&
+        typeof m.panel === "string" && typeof m.source === "string" && typeof m.provider === "string" &&
+        typeof m.host === "string" && ((typeof m.alertId === "string" && m.alertId) || Number.isSafeInteger(m.alertId))) {
+      choices.push({ label: "Mark as read", key: "R", rule: true, away: true,
+        act: () => request({ panel: m.panel, source: m.source, provider: m.provider, host: m.host,
+          alertId: m.alertId, op: "mark-alert-read", refocus: props()?.refocus === true }) });
+    }
+    return choices;
+  }
   if (!m?.number) return [];
   const ask = op => ({ away: true, act: () => request({ panel: m.panel, source: m.source, number: m.number, op, refocus: props()?.refocus === true }) });
   return [
@@ -90,7 +104,7 @@ export default class Menu {
           .when(choices[this.at] === r, el => el.bg(t.selected))
           .hover(s => s.bg(t.hover))
           .on_click((_e, cx) => choose(r, cx))
-          .child(svg(ICON[r.icon]).size(14).flex_none().text_color(t.muted))
+          .when(Boolean(r.icon), el => el.child(svg(ICON[r.icon]).size(14).flex_none().text_color(t.muted)))
           .child(div().flex_1().min_w(0).truncate().child(r.label))
           .when(Boolean(r.key), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.key))));
     return v_flex().id("menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

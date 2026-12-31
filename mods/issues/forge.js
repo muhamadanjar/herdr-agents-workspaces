@@ -52,6 +52,7 @@ unset GITLAB_HOST GITLAB_API_HOST GITLAB_REPO GITLAB_URI GLAB_DEBUG_HTTP DEBUG
 export GH_PROMPT_DISABLED=1 GLAB_PROMPT_DISABLED=1 NO_COLOR=1
 input=$1
 shift
+if [ "$2" = auth ] && [ "$3" = status ] && { [ -z "$4" ] || [ "$4" = "--all" ]; }; then exec "$@"; fi
 if [ "$2" = auth ]; then exec "$@" >/dev/null 2>&1; fi
 if [ -n "$input" ]; then printf '%s' "$input" | "$@"; else exec "$@"; fi`;
 
@@ -71,7 +72,7 @@ function failure(cli, r) {
   return new Error(`${cli} ${why} (${status ? "HTTP " + status : r.code ? "exit " + r.code : "provider error"}).`);
 }
 
-export async function connect(at, current, expectedSource = null) {
+function runner(at, current) {
   function check() {
     if (!current()) throw new Error("Focused repository changed. Refresh Issues.");
   }
@@ -83,6 +84,80 @@ export async function connect(at, current, expectedSource = null) {
     check();
     return r;
   }
+  return run;
+}
+
+async function providerApi(at, run, host, cli, cwd, verify = async () => {}) {
+  const invoke = (args, input = "") => run("sh", ["-c", RUN, "issues", input, cli, ...args], cwd);
+  async function auth() {
+    const r = await invoke(["auth", "status", "--hostname", host]);
+    if (r.code !== 0) throw new Error(r.code === 127 ? `Install ${cli} on the repository machine.`
+      : `Cannot verify ${cli} login for ${host}. Check connectivity and run ${cli} auth login --hostname ${host}.`);
+  }
+  await auth();
+  async function request(endpoint, method = "GET", body) {
+    if (method !== "GET" && endpoint !== "graphql") {
+      await auth();
+      await verify();
+    }
+    const args = ["api", "--hostname", host, "--method", method, endpoint];
+    if (body !== undefined) args.push("--input", "-", "-H", "Content-Type: application/json");
+    const r = await invoke(args, JSON.stringify(body));
+    if (r.code !== 0) throw failure(cli, r);
+    if (!r.stdout.trim() && method !== "GET") return null;
+    let json;
+    try { json = JSON.parse(r.stdout); } catch { throw new Error(`${cli} returned invalid or truncated JSON.`); }
+    if (!json || typeof json !== "object" || json.errors || json.error || (json.message && !json.id && !json.data))
+      throw failure(cli, r);
+    return json;
+  }
+  return Object.freeze({ host, cli, lab: cli === "glab", on: at.on, verify,
+    apiRoot: (endpoint, method, body) => request(endpoint, method, body) });
+}
+
+export async function connectAlertSources(at, current) {
+  const run = runner(at, current);
+  async function sources(id, provider, cli) {
+    try {
+      const status = await run("sh", ["-c", RUN, "issues", "", cli, "auth", "status", ...(cli === "glab" ? ["--all"] : [])], at.cwd);
+      const hosts = new Map();
+      let accountHost = null;
+      for (const line of `${status.stdout}\n${status.stderr}`.split(/\r?\n/)) {
+        const login = /\bLogged in to ([a-z0-9.-]+)/i.exec(line);
+        if (login) {
+          accountHost = login[1].toLowerCase();
+          if (remote(`https://${accountHost}/group/project`)?.host === accountHost &&
+              (cli !== "gh" || accountHost === "github.com")) hosts.set(accountHost, accountHost);
+          continue;
+        }
+        const endpoint = /REST API Endpoint:\s*https:\/\/([a-z0-9.-]+)(?::443)?\/api\/v4\/?/i.exec(line);
+        const webHost = endpoint?.[1].toLowerCase();
+        if (accountHost && webHost && remote(`https://${webHost}/group/project`)?.host === webHost &&
+            hosts.has(accountHost)) hosts.set(accountHost, webHost);
+      }
+      if (!hosts.size) throw new Error(status.code === 127 ? `Install ${cli} on the repository machine.`
+        : `Cannot verify ${cli} login for an account host.`);
+      return Promise.all([...hosts].map(async ([host, webHost]) => {
+        const source = { id: `${id}:${host}`, provider, host, webHost };
+        try {
+          return { ...source, target: Object.freeze({ ...await providerApi(at, run, host, cli, at.cwd), webHost }), error: null };
+        } catch (error) {
+          return { ...source, target: null, error: error.message };
+        }
+      }));
+    } catch (error) {
+      return [{ id, provider, host: null, target: null, error: error.message }];
+    }
+  }
+  const result = await Promise.all([
+    sources("github", "GitHub", "gh"),
+    sources("gitlab", "GitLab", "glab"),
+  ]);
+  return result.flat();
+}
+
+export async function connect(at, current, expectedSource = null) {
+  const run = runner(at, current);
   async function discover() {
     const top = await run("git", ["rev-parse", "--show-toplevel"], at.cwd);
     const root = top.stdout.replace(/\r?\n$/, "");
@@ -97,39 +172,16 @@ export async function connect(at, current, expectedSource = null) {
     return { root, ...found, key: JSON.stringify([at.key, root, found.host, found.path]) };
   }
   const target = await discover();
-  // A post-write refresh belongs to the original checkout. Do not even
-  // check login on a new host if the fetch URL moved during submission.
   if (expectedSource && target.key !== expectedSource) throw new Error("Git remote changed. Refresh Issues.");
-  const { host, path, root, lab, cli } = target;
-  const invoke = (args, input = "") => run("sh", ["-c", RUN, "issues", input, cli, ...args], root);
-  async function auth() {
-    const r = await invoke(["auth", "status", "--hostname", host]);
-    if (r.code !== 0) throw new Error(r.code === 127 ? `Install ${cli} on the repository machine.`
-      : `Cannot verify ${cli} login for ${host}. Check connectivity and run ${cli} auth login --hostname ${host}.`);
-  }
-  await auth();
   async function verify() {
     if ((await discover()).key !== target.key) throw new Error("Git remote changed. Refresh Issues.");
   }
+  const { host, path, root, lab, cli } = target;
+  const api = await providerApi(at, run, host, cli, root, verify);
   const base = lab ? "projects/" + encodeURIComponent(path) : "repos/" + path;
-  async function request(endpoint, method, body) {
-    if (method !== "GET" && endpoint !== "graphql") {
-      await auth();
-      await verify();
-    }
-    const args = ["api", "--hostname", host, "--method", method, endpoint];
-    if (body !== undefined) args.push("--input", "-", "-H", "Content-Type: application/json");
-    const r = await invoke(args, JSON.stringify(body));
-    if (r.code !== 0) throw failure(cli, r);
-    if (!r.stdout.trim() && method === "DELETE") return null;
-    let json;
-    try { json = JSON.parse(r.stdout); } catch { throw new Error(`${cli} returned invalid or truncated JSON.`); }
-    if (!json || typeof json !== "object" || json.errors || json.error || (json.message && !json.id && !json.data))
-      throw failure(cli, r);
-    return json;
-  }
   return Object.freeze({ ...target, on: at.on, verify,
-    api: (suffix, method = "GET", body) => request(base + "/" + suffix, method, body),
-    graph: (query, variables) => request("graphql", "POST", { query, variables }),
+    api: (suffix, method = "GET", body) => api.apiRoot(base + "/" + suffix, method, body),
+    apiRoot: api.apiRoot,
+    graph: (query, variables) => api.apiRoot("graphql", "POST", { query, variables }),
   });
 }

@@ -4,7 +4,7 @@ Focus a terminal in a working tree and click **Git** next to **Subagent**. Git, 
 
 * **Git** opens the Power Tools graph. Use Refs for branches, tags, remotes and stashes. Select the uncommitted row to stage files and compose a commit. Check the button text carefully. With nothing staged, committing can include all changes. Select two commits with Shift for a comparison.
 * **Diff** opens automatically when you select a file. The palette command **Git: Inspect working changes** also opens it from Git. Use the header to switch views, toggle wrapping, stage individual hunks and inspect history. Narrow layouts use a file picker. Click Git to return.
-* **Editor** opens a working file from the native views. The editor can keep multiple files open. Check the file and machine before saving. Save edits before restarting Herdr. Automatic editor session restoration is disabled in this shared slot.
+* **Editor** opens a working file from the native views. The editor can keep multiple files open. Check the file and machine before saving. Save edits before restarting Herdr. Automatic editor session restoration is disabled in this shared slot. Markdown `mermaid` fences render through Mermaid CLI (`mmdc`), which must be installed on the machine that hosts the file; remote Windows rendering is not supported.
 * **Operations** opens inside Git. Use **Git** at the top left to return to the graph. Right-click a working file or commit to prefill its path or revision. Choose **Preview**, inspect the target, then confirm. Reopen Operations after HEAD changes.
 
 ## Workflow inventory

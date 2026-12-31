@@ -28,10 +28,10 @@ function relativeRaster(destination) {
 
 // Promote only single-line paragraphs whose surrounding context is clear.
 // Let TextView parse every other Markdown construct in the original source.
-export function scanMarkdownImages(display) {
-  if (!display.includes("![")) return null;
+export function scanMarkdownImages(display, inlineImages = true) {
+  if ((!inlineImages || !display.includes("![")) && !/^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*mermaid(?:[ \t]|$)/im.test(display)) return null;
   const breaks = /[\r\n]+/g, nextBlank = /[ \t]*(?:\r|\n|$)/y;
-  const images = [], definitions = [];
+  const images = [], diagrams = [], definitions = [];
   const deadline = performance.now() + SCAN_BUDGET_MS;
   let previousBlank = true, previousDefinition = false, fence = null, htmlEnd = null;
   let openDefinition = false;
@@ -75,11 +75,17 @@ export function scanMarkdownImages(display) {
     if (fenceLine) {
       const marker = fenceLine[1], rest = line.slice(fenceLine[0].length);
       if (fence) {
-        if (marker[0] === fence[0] && marker.length >= fence.length && BLANK.test(rest)) fence = null;
+        if (marker[0] === fence.marker[0] && marker.length >= fence.marker.length && BLANK.test(rest)) {
+          if (fence.mermaid) diagrams.push({ type: "mermaid", start: fence.start, end: offset, source: display.slice(fence.sourceStart, start) });
+          fence = null;
+        }
         continue;
       }
       // Backtick and math fences cannot repeat their marker in the opening line's metadata.
-      if (marker[0] === "~" || !rest.includes(marker[0])) { fence = marker; continue; }
+      if (marker[0] === "~" || !rest.includes(marker[0])) {
+        fence = { marker, mermaid: /^[ \t]*mermaid(?:[ \t]|$)/i.test(rest), start, sourceStart: offset };
+        continue;
+      }
     }
     if (fence) continue;
     const html = HTML.exec(line);
@@ -110,7 +116,7 @@ export function scanMarkdownImages(display) {
     }
 
     // Keep the remaining images inside the native text view after the last image block.
-    if (images.length === MAX_IMAGES || !afterBlank || !line.startsWith("![")) continue;
+    if (!inlineImages || images.length === MAX_IMAGES || !afterBlank || !line.startsWith("![")) continue;
     if (!blankAfter) {
       nextBlank.lastIndex = offset;
       if (!nextBlank.test(display)) continue;
@@ -121,12 +127,13 @@ export function scanMarkdownImages(display) {
     if (!path) continue;
     images.push({ type: "image", start, end, path, alt: image[1].trim() });
   }
-  if (!images.length || performance.now() >= deadline) return null;
+  if ((!images.length && !diagrams.length) || performance.now() >= deadline) return null;
 
   // TextViews have independent reference scopes. Copy the original definitions in order,
   // with a linear bound on total copied text even in documents with many images and links.
   const prefix = definitions.length ? definitions.join("\n") + "\n\n" : "";
-  if (prefix.length * (images.length + 1) > Math.max(display.length, 16384)) return null;
+  const media = [...images, ...diagrams].sort((a, b) => a.start - b.start);
+  if (prefix.length * (media.length + 1) > Math.max(display.length, 16384)) return null;
   const blocks = [];
   function appendText(start, end) {
     if (start === end) return;
@@ -135,10 +142,10 @@ export function scanMarkdownImages(display) {
     blocks.push({ type: "text", start, end, text, prefixLength: prefix.length });
   }
   let start = 0;
-  for (const image of images) {
-    appendText(start, image.start);
-    blocks.push(image);
-    start = image.end;
+  for (const block of media) {
+    appendText(start, block.start);
+    blocks.push(block);
+    start = block.end;
   }
   appendText(start, display.length);
   return blocks;

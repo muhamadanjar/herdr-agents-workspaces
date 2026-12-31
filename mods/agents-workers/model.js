@@ -1,3 +1,14 @@
+function harnessOf(name) {
+  return (name ?? '').match(/\b(omp|codex|opencode)\b/i)?.[1].toLowerCase();
+}
+
+export function subagentsForHarness(groups, harness) {
+  return groups.map(({ space, rows }) => ({
+    space,
+    rows: rows.filter(worker => worker.depth > 0 && (harness === 'all' || worker.harness === harness)),
+  })).filter(group => group.rows.length);
+}
+
 export function activeAgents(agents, groups = []) {
   const isActive = item => item.status === 'working' || item.status === 'blocked' || item.status === 'idle';
   const children = new Map();
@@ -49,7 +60,8 @@ export function buildGroups(spaces, panes, terminals, agents = [], saved = {}) {
       rows.push({ address, depth, pane: pane?.pane,
         name: pane?.name || terminal?.name || label || agent?.program?.name || terminal?.program?.name || address,
         title,
-        status: agent?.status ?? terminal?.status });
+        status: agent?.status ?? terminal?.status,
+        harness: depth ? harnessOf(agent?.program?.name || terminal?.program?.name) : undefined });
       if (!terminal) continue;
       const next = children.get(address) ?? [];
       for (let i = next.length - 1; i >= 0; i--) pending.push([next[i], depth + 1]);

@@ -1,10 +1,10 @@
 // Modified from Herdr Power Tools for personal Herdr. Only the focused
 // terminal supplies a repository. Keep issue contents and drafts in memory.
-import { location, sameLocation, connect } from "./forge.js";
+import { location, sameLocation, connect, connectAlertSources } from "./forge.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, openOverlay, closeOverlay, run, checking, keys, knownAgents, notify, shared, setShared } from "herdr";
-import { fetchIssues, discussion, reply, createIssue, changeState, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, areaOf, typeOf,
+import { fetchIssues, fetchAlerts, fetchAlertProviders, markAlertRead, discussion, reply, createIssue, changeState, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, listMembers, createLabel, addLabel, addListed, addPriority, removeLabel, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
 import Menu, { token, waiting, take } from "./menu.js";
@@ -139,6 +139,9 @@ export default class Issues extends View {
     this.picking = null; this.catalog = null;
     this.conversations = new Map(); this.replies = new Map();
     this.mode = "open"; this.section = "issues"; this.members = null; this.membersError = null; this.membersLoading = false; this.membersTarget = null;
+    this.alerts = null; this.alertErrors = {}; this.alertSources = {}; this.alertActionError = null;
+    this.alertLoading = false; this.alertSource = null; this.alertState = "pending"; this.alertFilter = "all";
+    this.alertPage = {}; this.alertMore = {}; this.alertPageKeys = {}; this.alertTicket = {};
     this.depth = 1; this.more = false;
     this.target = null; this.session = {}; this.ticket = null;
     // Starting an agent on an issue. `startWith`: the agent and the place chosen last ({ agent: its
@@ -331,6 +334,7 @@ export default class Issues extends View {
     }
     this.target = this.repo = this.root = this.on = this.catalog = null;
     this.members = this.membersError = this.membersTarget = null; this.membersLoading = false;
+    this.resetAlerts();
     this.issues = []; this.ranked = this.more = false; this.depth = 1;
     this.failed.clear(); this.conversations.clear();
     this.stopPicking(); this.clearSearch();
@@ -378,6 +382,7 @@ export default class Issues extends View {
         this.target = target; this.root = target.root; this.on = target.on;
         this.repo = target.host + "/" + target.path;
         this.view = this.views[this.repo] ?? null;
+        if (this.section === "alerts") this.loadAlerts(cx);
         const board = this.board;
         if (board) board.source = target.key;
         const states = board ? ["open", "closed"] : [this.mode];
@@ -430,7 +435,160 @@ export default class Issues extends View {
     if (this.detail || this.board || this.section === section) return;
     this.section = section;
     if (section === "members") this.loadMembers(cx);
+    if (section === "alerts") this.loadAlerts(cx);
     cx.notify();
+  }
+
+  resetAlerts() {
+    this.alertTicket = {};
+    this.alerts = null; this.alertErrors = {}; this.alertSources = {}; this.alertActionError = null;
+    this.alertLoading = false; this.alertSource = null;
+    this.alertPage = {}; this.alertMore = {}; this.alertPageKeys = {};
+  }
+  switchAlertState(state, cx) {
+    if ((state !== "pending" && state !== "done") || state === this.alertState) return;
+    this.alertState = state;
+    this.alerts = [];
+    this.alertSource = null;
+    this.alertPage = {}; this.alertMore = {}; this.alertPageKeys = {};
+    this.loadAlerts(cx, true);
+  }
+
+  switchAlertFilter(filter, cx) {
+    if ((filter !== "all" && filter !== "mentions") || filter === this.alertFilter) return;
+    this.alertFilter = filter;
+    cx.notify();
+  }
+
+  loadAlerts(cx, force = false) {
+    const target = this.target, at = this.sourceLocation, session = this.session;
+    if (!target || !at || (!force && this.alertLoading)) return;
+    const more = Object.values(this.alertMore).some(Boolean);
+    if (!force && this.alertSource === target.key && this.alerts !== null && !more) return;
+    const reset = force || this.alertSource !== target.key || this.alerts === null;
+    const pages = reset ? {} : Object.fromEntries(Object.entries(this.alertMore)
+      .map(([id, available]) => [id, available ? this.alertPage[id] + 1 : null]));
+    if (reset) {
+      this.alertPageKeys = {};
+      if (this.alertSource !== target.key || this.alerts === null) this.alerts = [];
+    }
+    const ticket = this.alertTicket = {};
+    const current = () => this.target?.key === target.key && this.session === session &&
+      this.alertTicket === ticket && this.sourceLive(at);
+    this.alertLoading = true;
+    this.alertActionError = null;
+    this.alertErrors = {};
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const sources = await connectAlertSources(at, current);
+        if (!current()) return;
+        this.alertSources = Object.fromEntries(sources.map(source =>
+          [source.id, { provider: source.provider, host: source.host, target: source.target }]));
+        const results = await fetchAlertProviders(sources, pages, this.alertState);
+        if (!current()) return;
+        const byId = new Map((this.alerts ?? []).map(alert => [`${alert.provider}:${alert.host}:${alert.id}`, alert]));
+        for (const result of results) {
+          this.alertErrors[result.id] = result.error;
+          if (result.error || result.page === null) continue;
+          const pageKeys = this.alertPageKeys[result.id] ?? (this.alertPageKeys[result.id] = new Set());
+          const repeated = result.pageKey && pageKeys.has(result.pageKey);
+          if (result.pageKey) pageKeys.add(result.pageKey);
+          if (result.page === 1) {
+            for (const [key, alert] of byId) {
+              if (alert.provider === result.provider && alert.host === result.host) byId.delete(key);
+            }
+          }
+          if (!repeated) for (const alert of result.alerts) byId.set(`${alert.provider}:${alert.host}:${alert.id}`, alert);
+          this.alertPage[result.id] = result.page;
+          this.alertMore[result.id] = result.more && !repeated;
+        }
+        this.alerts = [...byId.values()];
+        this.alertSource = target.key;
+      } catch (error) {
+        if (current()) this.alertActionError = error.message;
+      } finally {
+        if (current()) {
+          this.alertLoading = false;
+          cx.notify();
+        }
+      }
+    });
+
+  }
+  alertsView(t) {
+    const alerts = this.alerts ?? [];
+    const row = alert => {
+      const kind = alert.activity.replaceAll("_", " ");
+      const targetType = typeof alert.targetType === "string"
+        ? alert.targetType.replace(/([a-z])([A-Z])/g, "$1 $2") : "Issue";
+      const hasNumber = Number.isSafeInteger(alert.number) && alert.number > 0;
+      const time = Number.isFinite(alert.updated) ? age(alert.updated) : "";
+      const detail = [alert.provider === "GitLab" && targetType,
+        alert.provider === "GitLab" && (alert.state === "done" ? "Done" : "Pending"), kind, alert.host, alert.repository,
+        alert.author && "@" + alert.author, time && "updated " + time].filter(Boolean).join(" · ");
+      const name = alert.provider === "GitLab"
+        ? `Open ${targetType}${hasNumber ? ` #${alert.number}` : ""}: ${alert.title}`
+        : `Open issue #${alert.number}: ${alert.title}`;
+      return C.control(t, `alert-${alert.provider.toLowerCase()}-${alert.host}-${alert.id}`,
+        cx => this.openAlert(alert.url, cx),
+        { name, hover: s => s.bg(t.hover) })
+        .w_full().min_w(0).p(9).rounded(7).border_1().border_color(t.border).items_start()
+        .on_mouse_down("right", (_e, cx) => { this.alertMenu(alert); cx.notify(); })
+        .child(v_flex().min_w(0).gap(3)
+          .child(h_flex().min_w(0).items_center().gap(6)
+            .child(div().flex_none().text_size(10).text_color(t.accent)
+              .child(hasNumber ? `#${alert.number}` : targetType))
+            .child(div().flex_1().min_w(0).truncate().font_medium().child(alert.title)))
+          .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(detail))
+          .when(typeof alert.body === "string" && alert.body, el => el.child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(alert.body))));
+    };
+    const providers = [
+      { id: "github", title: "GitHub notifications", none: "No unread issue notifications." },
+      { id: "gitlab", title: "GitLab Todos", none: "No pending GitLab Todos." },
+    ];
+    return v_flex().id("issues-alerts").flex_1().min_h(0).overflow_y_scroll().p(8).gap(8)
+      .when(this.alertActionError, el => el.child(C.message(t, this.alertActionError, true)))
+      .when(this.alertLoading && alerts.length > 0, el => el.child(C.message(t, "Refreshing alerts…")))
+      .children(providers.map(provider => {
+        const label = provider.id === "github" ? "GitHub" : "GitLab";
+        const rows = alerts.filter(alert => alert.provider === label &&
+          (provider.id !== "gitlab" || this.alertFilter !== "mentions" || alert.activity === "mentioned")).sort((a, b) => {
+          const aTime = a.updated, bTime = b.updated;
+          if (!Number.isFinite(aTime)) return Number.isFinite(bTime) ? 1 : 0;
+          if (!Number.isFinite(bTime)) return -1;
+          return bTime - aTime;
+        });
+        const errors = Object.entries(this.alertErrors).filter(([id, error]) =>
+          error && this.alertSources[id]?.provider === label);
+        const none = provider.id === "gitlab" && this.alertState === "done"
+          ? "No completed GitLab Todos." : provider.none;
+        const selectors = h_flex().flex_wrap().items_center().gap(8)
+          .child(h_flex().items_center().gap(3)
+            .child(div().text_size(10).text_color(t.dim).child("State"))
+            .children(["pending", "done"].map(state => C.tool(t, `alert-state-${state}`,
+              state === "pending" ? "Pending" : "Done", cx => this.switchAlertState(state, cx),
+              { on: this.alertState === state }))))
+          .child(h_flex().items_center().gap(3)
+            .child(div().text_size(10).text_color(t.dim).child("Activity"))
+            .children(["all", "mentions"].map(filter => C.tool(t, `alert-filter-${filter}`,
+              filter === "all" ? "All" : "Mentions", cx => this.switchAlertFilter(filter, cx),
+              { on: this.alertFilter === filter }))));
+        return v_flex().flex_none().gap(5)
+          .child(div().font_medium().text_size(12).child(provider.title))
+          .when(provider.id === "gitlab", el => el.child(selectors))
+          .children(errors.map(([id, error]) =>
+            C.message(t, `${this.alertSources[id]?.host ? this.alertSources[id].host + ": " : ""}${error}`, true)))
+          .when(!errors.length && !rows.length, el => el.child(C.message(t,
+            this.alertLoading ? `Loading ${provider.title.toLowerCase()}…` : none)))
+          .children(rows.map(row));
+      }))
+      .when(Object.values(this.alertMore).some(Boolean), el => el.child(C.button(t, "more-alerts", "Load more",
+        cx => this.loadAlerts(cx), { place: "panel", off: this.alertLoading })));
+  }
+
+  openAlert(url, cx) {
+    try { cx.open_url(url); } catch { this.alertActionError = "Unable to open link."; cx.notify(); }
   }
 
   loadMembers(cx, force = false) {
@@ -1103,16 +1261,49 @@ export default class Issues extends View {
     }, refocus } });
   }
 
+  alertMenu(alert) {
+    if (this.board || this.detail || !this.live() || this.alertSource !== this.target?.key || !this.alerts?.includes(alert)) return;
+    openOverlay({ mod: MOD, kind: "popup", width: 210, height: 125,
+      props: { menu: { alert: true, number: alert.number, title: alert.title, url: alert.url,
+        state: alert.state, targetType: alert.targetType, panel: this.panelId,
+        source: this.target.key, provider: alert.provider, host: alert.host, alertId: alert.id } } });
+  }
+
   // Do what the menu asked for, if the panel still shows that repository and the issue is still open.
   act(q, cx) {
     if (this.board || this.detail) return;
     // M opened the menu: the list has the keyboard, until what was chosen gives it to a field, a pane or
     // a dialog.
     if (q.refocus) this.handle.focus();
+    if (q.op === "mark-alert-read") return this.markAlertAsRead(q, cx);
     const i = q.source === this.target?.key ? this.loaded().find(x => x.number === q.number) : null;
     if (!i || !this.live()) return;
     if (q.op === "copy") return this.copyForAgent(i, cx);
     this.openDetail(i, cx, q.op);
+  }
+  markAlertAsRead(q, cx) {
+    if (q.panel !== this.panelId || q.source !== this.target?.key || !this.live() || this.alertSource !== q.source) return;
+    const alert = this.alerts?.find(item => item.provider === q.provider && item.host === q.host && item.id === q.alertId);
+    const source = Object.values(this.alertSources).find(item => item.provider === q.provider && item.host === q.host);
+    if (!alert || !source?.target || (alert.provider === "GitLab" && alert.state !== "pending")) return;
+    const target = this.target, at = this.sourceLocation, session = this.session, ticket = this.alertTicket;
+    const current = () => this.target === target && this.session === session && this.alertTicket === ticket &&
+      this.alertSource === q.source && this.sourceLive(at);
+    if (!current()) return;
+    cx.spawn(async cx => {
+      try {
+        await markAlertRead(source.target, alert.id);
+        if (current()) {
+          this.alerts = this.alerts.filter(item =>
+            item.provider !== alert.provider || item.host !== alert.host || item.id !== alert.id);
+          this.alertActionError = null;
+        }
+      } catch (error) {
+        if (current()) this.alertActionError = String(error?.message ?? error);
+      } finally {
+        if (current()) cx.notify();
+      }
+    });
   }
 
   // ---- An agent started on an issue ----
@@ -1852,18 +2043,23 @@ export default class Issues extends View {
 
     // Built before the rows: Tab takes the controls in the order they are built.
     const refresh = C.icon(t, "issues-refresh", `mods/${MOD}/refresh.svg`, this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh",
-      cx => { this.refresh(cx, true); if (this.section === "members") this.loadMembers(cx, true); }, { name: "Refresh", spin: this.loading });
+      cx => {
+        this.refresh(cx, true);
+        if (this.section === "members") this.loadMembers(cx, true);
+        if (this.section === "alerts") this.loadAlerts(cx, true);
+      }, { name: "Refresh", spin: this.loading || this.alertLoading });
     const sections = h_flex().flex_none().gap(4).px(10).pb(6).items_center()
-      .children(["issues", "members"].map(section => C.tool(t, "section-" + section, section === "issues" ? "Issues" : "Members",
+      .children(["issues", "members", "alerts"].map(section => C.tool(t, "section-" + section,
+        section === "issues" ? "Issues" : section === "members" ? "Members" : "Alerts",
         cx => this.switchSection(section, cx), { on: this.section === section })));
-    if (this.section === "members") return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
+    if (this.section === "members" || this.section === "alerts") return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(32).flex_none().pl(14).pr(8).gap(2).items_center()
         .child(div().flex_none().font_medium().child("Issues"))
         .child(div().flex_1().min_w(0).truncate().text_right().px(6).text_color(t.dim).child(this.repo ? (this.on ?? "Local") + " · " + this.repo : ""))
         .child(refresh))
       .child(sections)
-      .child(this.membersView(t));
+      .child(this.section === "members" ? this.membersView(t) : this.alertsView(t));
     const draft = this.drafts.get(0);
     const modes = h_flex().flex_none().flex_wrap().gap(4).px(10).pb(6).items_center()
       .child(C.tool(t, "issues-list-mode", "List", cx => this.switchSection("issues", cx), { on: this.section === "issues" }))

@@ -7,13 +7,13 @@
       "title": "Editor: Toggle preview",
       "command": "file-editor.preview",
       "group": "Editor",
-      "words": "markdown csv svg html render toggle"
+      "words": "markdown mermaid diagram csv svg html render toggle"
     },
     {
       "title": "Editor: Refresh preview",
       "command": "file-editor.refresh-preview",
       "group": "Editor",
-      "words": "reload markdown image"
+      "words": "reload markdown image mermaid diagram"
     },
     {
       "title": "Editor: Open HTML in browser",

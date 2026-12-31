@@ -15,13 +15,27 @@ const body = args.includes("--input") ? JSON.parse(fs.readFileSync(0,"utf8")) : 
 fs.appendFileSync("calls", JSON.stringify({ cli: process.argv[1].split("/").pop(), args, body,
   leaked: Object.values(process.env).includes("ambient-secret") }) + "\\n");
 if (args[0] === "auth") {
+  if (args[1] === "status" && !args.includes("--hostname")) {
+    const gitlab = process.argv[1].endsWith("/glab");
+    const key = gitlab ? "TEST_GLAB_HOSTS" : "TEST_GH_HOSTS";
+    const configured = (process.env[key] ?? "").split(",").filter(Boolean);
+    const hosts = gitlab && !args.includes("--all") ? configured.slice(0, 1) : configured;
+    for (const host of hosts) {
+      console.log("Logged in to " + host + " as test");
+      if (gitlab)
+        console.log("REST API Endpoint: https://" + (host === "ssh.go.btech.id" ? "go.btech.id" : host) + "/api/v4/");
+    }
+    process.exit(0);
+  }
   console.error("auth-secret");
   process.exit(process.env.NO_LOGIN ? 1 : 0);
 }
-if (process.env.FAILURE) {
+const host = args[args.indexOf("--hostname") + 1];
+if (process.env.FAILURE || process.env.FAILURE_HOST === host) {
   console.error("HTTP 403 forbidden private-token");
   process.exit(1);
 }
+if (process.env.EMPTY_WRITE && args[0] === "api") process.exit(0);
 console.log(args[5]?.includes("/labels?") ? (process.env.LABELS ?? "[]") : fs.readFileSync("result","utf8"));
 `;
 
@@ -31,7 +45,7 @@ function fixture(t, lab) {
   const cwd = join(root, "sub dir"), bin = join(root, "bin");
   mkdirSync(cwd); mkdirSync(bin);
   for (const cli of ["gh", "glab"]) writeFileSync(join(bin, cli), stub, { mode: 0o755 });
-  const env = { HOME: root, GIT_CONFIG_NOSYSTEM: "1", PATH: bin };
+  const env = { HOME: root, GIT_CONFIG_NOSYSTEM: "1", PATH: bin, TEST_GH_HOSTS: "github.com", TEST_GLAB_HOSTS: "gitlab.com" };
   for (const key of ["GH_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_TOKEN","GITHUB_ENTERPRISE_TOKEN","GLAB_TOKEN",
     "GITLAB_TOKEN","GITLAB_ACCESS_TOKEN","OAUTH_TOKEN","CI_JOB_TOKEN","GH_HOST","GH_REPO","GITLAB_HOST"])
     env[key] = "ambient-secret";
@@ -39,8 +53,13 @@ function fixture(t, lab) {
   git("init", "-q");
   git("remote", "add", "origin", lab ? "git@lab.example.com:team/sub/project.git" : "https://user:remote-secret@github.com/team/project.git");
   const f = { root, git, env, on: "build", pane: "p1", ready: true, shown: null, executions: [],
-    result: value => writeFileSync(join(root,"result"), JSON.stringify(value)),
-    calls: () => existsSync(join(root,"calls")) ? read(join(root,"calls")).trim().split("\n").map(JSON.parse) : [],
+    result: value => {
+      const json = JSON.stringify(value);
+      writeFileSync(join(root, "result"), json);
+      writeFileSync(join(cwd, "result"), json);
+    },
+    calls: () => [root, cwd].flatMap(dir => existsSync(join(dir, "calls"))
+      ? read(join(dir, "calls")).trim().split("\n").map(JSON.parse) : []),
     api: () => f.calls().filter(c => c.args[0] === "api") };
   // No inherited auth, remotes or CLI search path. The only executables on
   // PATH are these two stubs, even for a regression in host selection.
@@ -53,7 +72,7 @@ function fixture(t, lab) {
     exec: async (cmd, args, options) => {
       f.executions.push({ cmd, args, ...options });
       if (cmd === "sh" && args[5] === "api" && f.respond)
-        f.result(f.respond(args[10], args[9], args[3] && JSON.parse(args[3])));
+        f.result(f.respond(args[10], args[9], args[3] && JSON.parse(args[3]), args[7]));
       const { status: code, stdout, stderr } = spawnSync({ git: "/usr/bin/git", sh: "/bin/sh" }[cmd],
         args, { env, cwd: options.cwd, encoding: "utf8" });
       if (f.afterExec) await f.afterExec(cmd, args);
@@ -61,7 +80,7 @@ function fixture(t, lab) {
     },
   };
   const forge = Function(...Object.keys(host), code("forge").replaceAll("export ", "") +
-    "\nreturn {connect,remote,location,sameLocation}")(...Object.values(host));
+    "\nreturn {connect,connectAlertSources,remote,location,sameLocation}")(...Object.values(host));
   return Object.assign(f, host, forge, { open: () => {
     const at = forge.location();
     return forge.connect(at, () => forge.sameLocation(at));
@@ -188,6 +207,180 @@ for (const lab of [false, true]) {
   });
 }
 
+test("root-level provider API requests stay host-pinned and outside the focused repository", async t => {
+  for (const lab of [false, true]) {
+    const f = fixture(t, lab), target = await f.open();
+    f.result([]);
+    await target.apiRoot(lab ? "todos?state=pending" : "notifications?all=false");
+    const call = f.api().at(-1);
+    assert.equal(call.args[4], "GET");
+    assert.equal(call.args[5], lab ? "todos?state=pending" : "notifications?all=false");
+    assert.equal(call.args[call.args.indexOf("--hostname") + 1], lab ? "lab.example.com" : "github.com");
+    assert.ok(!call.args[5].includes("team%2Fsub%2Fproject") && !call.args[5].includes("repos/team/project"));
+  }
+});
+
+test("fetches unread GitHub Issue notifications and excludes read rows and pull requests", async t => {
+  const f = fixture(t, false), target = await f.open();
+  f.respond = path => path.startsWith("notifications?") ? [
+    { id: "1", unread: true, reason: "mention", subject: { type: "Issue", title: "Direct", url: "https://api.github.com/repos/team/project/issues/41" }, repository: { full_name: "team/project" }, updated_at: "2026-12-01T00:00:00Z" },
+    { id: "2", unread: true, reason: "team_mention", subject: { type: "Issue", title: "Team", url: "https://api.github.com/repos/team/project/issues/42" }, repository: { full_name: "team/project" } },
+    { id: "3", unread: true, reason: "subscribed", subject: { type: "Issue", title: "Subscribed", url: "https://api.github.com/repos/team/project/issues/43" }, repository: { full_name: "team/project" } },
+    { id: "4", unread: false, reason: "mention", subject: { type: "Issue", title: "Read", url: "https://api.github.com/repos/team/project/issues/44" }, repository: { full_name: "team/project" } },
+    { id: "5", unread: true, reason: "mention", subject: { type: "PullRequest", title: "PR", url: "https://api.github.com/repos/team/project/issues/45" }, repository: { full_name: "team/project" } },
+  ] : [];
+  const { alerts, more } = await data.fetchAlerts(target);
+  assert.deepEqual(alerts.map(a => [a.id, a.activity, a.number, a.url]), [
+    ["1", "mention", 41, "https://github.com/team/project/issues/41"],
+    ["2", "team_mention", 42, "https://github.com/team/project/issues/42"],
+    ["3", "subscribed", 43, "https://github.com/team/project/issues/43"],
+  ]);
+  assert.equal(more, false);
+  assert.ok(f.api().every(c => c.args[4] === "GET"));
+});
+
+test("fetches pending GitLab Todos across action and target types", async t => {
+  const f = fixture(t, true), target = await f.open();
+  f.respond = path => path.startsWith("todos?") ? [
+    { id: 11, state: "pending", action_name: "mentioned", target_type: "Issue", target_url: "https://lab.example.com/team/sub/project/-/issues/7", body: "Please review", author: { username: "pat" }, target: { iid: 7, title: "Please review docs" }, project: { path_with_namespace: "team/sub/project" } },
+    { id: 12, state: "done", action_name: "mentioned", target_type: "Issue", target_url: "https://lab.example.com/team/sub/project/-/issues/8", target: { title: "Done" }, project: { path_with_namespace: "team/sub/project" } },
+    { id: 13, state: "pending", action_name: "assigned", target_type: "Issue", target_url: "https://lab.example.com/team/sub/project/-/issues/9", target: { title: "Assigned" }, project: { path_with_namespace: "team/sub/project" } },
+    { id: 14, state: "pending", action_name: "assigned", target_type: "MergeRequest", target_url: "https://lab.example.com/team/sub/project/-/merge_requests/10", target: { iid: 10, title: "Assigned MR" }, project: { path_with_namespace: "team/sub/project" } },
+    { id: 15, state: "pending", action_name: "mentioned", target_type: "Commit", target_url: "https://lab.example.com/team/sub/project/-/commit/abc123", body: "Commit todo", target: { id: "abc123" }, project: { path_with_namespace: "team/sub/project" } },
+  ] : [];
+  const { alerts, more } = await data.fetchAlerts(target);
+  assert.deepEqual(alerts.map(a => [a.id, a.state, a.targetType, a.number ?? null, a.title, a.activity]), [
+    [11, "pending", "Issue", 7, "Please review docs", "mentioned"],
+    [13, "pending", "Issue", 9, "Assigned", "assigned"],
+    [14, "pending", "MergeRequest", 10, "Assigned MR", "assigned"],
+    [15, "pending", "Commit", null, "Commit todo", "mentioned"],
+  ]);
+  assert.deepEqual(alerts.map(a => a.url), [
+    "https://lab.example.com/team/sub/project/-/issues/7",
+    "https://lab.example.com/team/sub/project/-/issues/9",
+    "https://lab.example.com/team/sub/project/-/merge_requests/10",
+    "https://lab.example.com/team/sub/project/-/commit/abc123",
+  ]);
+  assert.equal(more, false);
+  assert.match(f.api()[0].args[5], /^todos\?state=pending&per_page=50&page=1$/);
+  assert.ok(f.api().every(c => c.args[4] === "GET"));
+});
+
+test("fetches done GitLab Todos including assigned MergeRequests", async t => {
+  const f = fixture(t, true), target = await f.open();
+  f.respond = path => path.startsWith("todos?") ? [
+    { id: 21, state: "done", action_name: "assigned", target_type: "MergeRequest", target_url: "https://lab.example.com/team/sub/project/-/merge_requests/12", target: { iid: 12, title: "Assigned MR" }, project: { path_with_namespace: "team/sub/project" } },
+    { id: 22, state: "pending", action_name: "mentioned", target_type: "Issue", target_url: "https://lab.example.com/team/sub/project/-/issues/13", target: { iid: 13, title: "Pending issue" }, project: { path_with_namespace: "team/sub/project" } },
+  ] : [];
+  const { alerts } = await data.fetchAlerts(target, 1, "done");
+  assert.deepEqual(alerts.map(a => [a.id, a.state, a.targetType, a.number, a.title]), [
+    [21, "done", "MergeRequest", 12, "Assigned MR"],
+  ]);
+  assert.match(f.api()[0].args[5], /^todos\?state=done&per_page=50&page=1$/);
+});
+
+test("skips unsafe GitLab Todo URLs without hiding valid siblings", async t => {
+  const f = fixture(t, true), target = await f.open();
+  f.respond = path => path.startsWith("todos?") ? [
+    { id: 30, state: "pending", action_name: "mentioned", target_type: "Issue", target_url: "https://lab.example.com/team/sub/project/-/issues/30", target: { iid: 30, title: "Safe" }, project: { path_with_namespace: "team/sub/project" } },
+    ...["https://evil.example/team/sub/project/-/issues/31", "https://user:secret@lab.example.com/team/sub/project/-/issues/32",
+      "https://lab.example.com/team/sub/project/-/issues/33?redirect=evil", "not-a-url"].map((target_url, index) =>
+      ({ id: 31 + index, state: "pending", action_name: "mentioned", target_type: "Issue", target_url,
+        target: { iid: 31 + index, title: "Unsafe" }, project: { path_with_namespace: "team/sub/project" } })),
+  ] : [];
+  const { alerts } = await data.fetchAlerts(target);
+  assert.deepEqual(alerts.map(a => [a.id, a.title, a.url]), [
+    [30, "Safe", "https://lab.example.com/team/sub/project/-/issues/30"],
+  ]);
+});
+test("marks GitHub notifications read through the host-pinned thread endpoint", async t => {
+  const f = fixture(t, false), target = await f.open();
+  f.env.EMPTY_WRITE = "1";
+  f.respond = () => ({});
+  await data.markAlertRead(target, "123456");
+  const call = f.api().at(-1);
+  assert.deepEqual([call.args[4], call.args[5], call.args[call.args.indexOf("--hostname") + 1], call.body],
+    ["PATCH", "notifications/threads/123456", "github.com", null]);
+});
+
+test("marks GitLab Todos done through the authenticated host", async t => {
+  const f = fixture(t, true), target = await f.open();
+  f.env.EMPTY_WRITE = "1";
+  f.respond = () => ({});
+  await data.markAlertRead(target, 42);
+  const call = f.api().at(-1);
+  assert.deepEqual([call.args[4], call.args[5], call.args[call.args.indexOf("--hostname") + 1], call.body],
+    ["POST", "todos/42/mark_as_done", "lab.example.com", null]);
+});
+
+test("normalizes GitLab Todos whose work_items URLs include note anchors", async t => {
+  const f = fixture(t, true), target = { ...await f.open(), webHost: "lab.example.com" };
+  f.respond = path => path.startsWith("todos?") ? [{
+    id: 15, state: "pending", action_name: "assigned", target_type: "Issue",
+    target_url: "https://lab.example.com/team/sub/project/-/work_items/17#note_272358",
+    target: { iid: 17, title: "Current GitLab issue" },
+    project: { path_with_namespace: "team/sub/project" },
+  }] : [];
+  const { alerts } = await data.fetchAlerts(target);
+  assert.deepEqual(alerts.map(alert => [alert.number, alert.url]), [
+    [17, "https://lab.example.com/team/sub/project/-/work_items/17#note_272358"],
+  ]);
+  f.respond = path => path.startsWith("todos?") ? [{
+    id: 16, state: "pending", action_name: "mentioned", target_type: "Issue",
+    target_url: "https://lab.example.com/team/sub/project/-/work_items/17#other-anchor",
+    target: { iid: 17, title: "Current GitLab issue" },
+    project: { path_with_namespace: "team/sub/project" },
+  }] : [];
+  assert.deepEqual((await data.fetchAlerts(target)).alerts, []);
+});
+
+test("rejects unsafe alert URLs and reports requested next-page availability", async t => {
+  for (const lab of [false, true]) {
+    const f = fixture(t, lab), target = await f.open();
+    f.respond = path => path.includes("page=2") ? Array.from({ length: 50 }, (_, i) => lab
+      ? { id: i + 1, state: "pending", action_name: "mentioned", target_type: "Issue", target_url: `https://lab.example.com/team/sub/project/-/issues/${i + 1}`, target: { title: "Page 2" }, project: { path_with_namespace: "team/sub/project" } }
+      : { id: String(i + 1), unread: true, reason: "mention", subject: { type: "Issue", title: "Page 2", url: `https://api.github.com/repos/team/project/issues/${i + 1}` }, repository: { full_name: "team/project" } })
+      : lab
+        ? [{ id: 1, state: "pending", action_name: "mentioned", target_type: "Issue", target_url: "https://evil.example/team/sub/project/-/issues/7", target: { title: "Bad" }, project: { path_with_namespace: "team/sub/project" } }]
+        : [{ id: "1", unread: true, reason: "mention", subject: { type: "Issue", title: "Bad", url: "https://evil.example/repos/team/project/issues/7" }, repository: { full_name: "team/project" } }];
+    if (lab) assert.deepEqual((await data.fetchAlerts(target)).alerts, []);
+    else await assert.rejects(data.fetchAlerts(target), /alert|notification|URL|issue/i);
+    const { alerts, more } = await data.fetchAlerts(target, 2);
+    assert.equal(alerts.length, 50);
+    assert.equal(more, true);
+    assert.match(f.api().at(-1).args[5], /page=2$/);
+  }
+});
+
+test("alert context menu offers Mark as read with the alert's source identity", () => {
+  const state = {};
+  const { rows, take } = Function("props", "shared", "setShared",
+    code("menu").replace("export default class Menu", "class Menu").replaceAll("export ", "") +
+      "\nreturn { rows, take };")(() => ({ refocus: false }), key => state[key],
+        (key, value) => { if (value == null) delete state[key]; else state[key] = value; });
+  const menu = rows({ alert: true, number: 7, title: "Build docs", url: "https://github.com/team/project/issues/7",
+    panel: "panel-1", source: "focused-source", provider: "GitHub", host: "github.com", alertId: "123456" });
+  assert.deepEqual(menu.filter(row => row.label).map(row => row.label),
+    ["Open in browser", "Copy link", "Mark as read"]);
+  menu.find(row => row.label === "Mark as read").act({});
+  const request = take("panel-1");
+  assert.deepEqual([request.op, request.source, request.provider, request.host, request.alertId],
+    ["mark-alert-read", "focused-source", "GitHub", "github.com", "123456"]);
+});
+test("GitLab Done Todos context menus omit Mark as read but keep it for pending Todos", () => {
+  const state = {};
+  const { rows } = Function("props", "shared", "setShared",
+    code("menu").replace("export default class Menu", "class Menu").replaceAll("export ", "") +
+      "\nreturn { rows };")(() => ({ refocus: false }), key => state[key],
+        (key, value) => { if (value == null) delete state[key]; else state[key] = value; });
+  for (const [status, expected] of [["done", ["Open in browser", "Copy link"]], ["pending", ["Open in browser", "Copy link", "Mark as read"]]]) {
+    const menu = rows({ alert: true, number: null, title: "Release commit",
+      url: "https://gitlab.com/team/project/-/commit/abc123", state: status, targetType: "Commit",
+      panel: "panel-1", source: "focused-source", provider: "GitLab", host: "gitlab.com", alertId: 43 });
+    assert.deepEqual(menu.filter(row => row.label).map(row => row.label), expected);
+  }
+});
+
 test("loads every repository member with the provider role", async () => {
   for (const lab of [false, true]) {
     const calls = [];
@@ -246,6 +439,7 @@ function panel(f) {
     focus_handle: () => ({ focus() { active = this; }, is_focused() { return this === active; } }),
     notify() {}, stop_propagation() {}, timer: { after() {} }, sleep: async () => {},
     spawn(fn) { Promise.resolve(fn(this)).catch(e => errors.push(e)); },
+    open_url(url) { f.opened = url; },
     write_to_clipboard(text) { f.clipboard = text; },
   };
   const field = { new: ({ value = "" }) => {
@@ -273,7 +467,8 @@ function panel(f) {
   let Panel;
   const makePanel = () => Function(...Object.keys(imports), "C", code("main").replace("export default class", "class") +
     "\nreturn Issues")(...Object.values(imports), C);
-  const imports = { location: f.location, sameLocation: f.sameLocation, connect: f.connect, spaces: f.spaces, View: class {}, token: () => String(++serial),
+  const imports = { location: f.location, sameLocation: f.sameLocation, connect: f.connect,
+    connectAlertSources: f.connectAlertSources, spaces: f.spaces, View: class {}, Menu: class { init() {} }, token: () => String(++serial),
     checking: () => true, props: () => properties, theme: () => ({}), layout: () => null,
     shared: key => sharedState.get(key), setShared: (key, value) => value == null ? sharedState.delete(key) : sharedState.set(key, value),
     ScrollHandle: { new: () => ({scroll_to_item(k) { this.item = k; }}) }, Scrollbar: { vertical: element },
@@ -327,6 +522,330 @@ function panel(f) {
     },
   };
 }
+
+test("Alerts order newest first within each provider section", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  f.respond = (path, _method, _body, host) => host === "github.com" && path.startsWith("notifications?")
+    ? [
+        { id: "gh-old", unread: true, reason: "mention", updated_at: "2026-12-01T00:00:00Z",
+          subject: { type: "Issue", title: "Older GitHub", url: "https://api.github.com/repos/team/project/issues/1" }, repository: { full_name: "team/project" } },
+        { id: "gh-tie-first", unread: true, reason: "mention", updated_at: "2026-12-01T00:00:00Z",
+          subject: { type: "Issue", title: "Tied GitHub first", url: "https://api.github.com/repos/team/project/issues/4" }, repository: { full_name: "team/project" } },
+        { id: "gh-tie-second", unread: true, reason: "mention", updated_at: "2026-12-01T00:00:00Z",
+          subject: { type: "Issue", title: "Tied GitHub second", url: "https://api.github.com/repos/team/project/issues/5" }, repository: { full_name: "team/project" } },
+        { id: "gh-new", unread: true, reason: "mention", updated_at: "2026-12-03T00:00:00Z",
+          subject: { type: "Issue", title: "Newest GitHub", url: "https://api.github.com/repos/team/project/issues/2" }, repository: { full_name: "team/project" } },
+        { id: "gh-undated", unread: true, reason: "mention",
+          subject: { type: "Issue", title: "Undated GitHub", url: "https://api.github.com/repos/team/project/issues/3" }, repository: { full_name: "team/project" } },
+      ]
+    : host === "gitlab.com" && path.startsWith("todos?")
+      ? [
+          { id: 1, state: "pending", action_name: "mentioned", target_type: "Issue", created_at: "2026-12-01T00:00:00Z",
+            target_url: "https://gitlab.com/team/project/-/issues/1", target: { iid: 1, title: "Older GitLab" }, project: { path_with_namespace: "team/project" } },
+          { id: 4, state: "pending", action_name: "mentioned", target_type: "Issue", created_at: "2026-12-01T00:00:00Z",
+            target_url: "https://gitlab.com/team/project/-/issues/4", target: { iid: 4, title: "Tied GitLab first" }, project: { path_with_namespace: "team/project" } },
+          { id: 5, state: "pending", action_name: "mentioned", target_type: "Issue", created_at: "2026-12-01T00:00:00Z",
+            target_url: "https://gitlab.com/team/project/-/issues/5", target: { iid: 5, title: "Tied GitLab second" }, project: { path_with_namespace: "team/project" } },
+          { id: 2, state: "pending", action_name: "mentioned", target_type: "Issue", created_at: "2026-12-03T00:00:00Z",
+            target_url: "https://gitlab.com/team/project/-/issues/2", target: { iid: 2, title: "Newest GitLab" }, project: { path_with_namespace: "team/project" } },
+          { id: 3, state: "pending", action_name: "mentioned", target_type: "Issue",
+            target_url: "https://gitlab.com/team/project/-/issues/3", target: { iid: 3, title: "Undated GitLab" }, project: { path_with_namespace: "team/project" } },
+        ]
+      : [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  const content = draw().join(" ");
+  assert.ok(content.indexOf("Newest GitHub") < content.indexOf("Older GitHub"), content);
+  assert.ok(content.indexOf("Older GitHub") < content.indexOf("Undated GitHub"), content);
+  assert.ok(content.indexOf("Newest GitLab") < content.indexOf("Older GitLab"), content);
+  assert.ok(content.indexOf("Older GitLab") < content.indexOf("Undated GitLab"), content);
+  assert.ok(content.indexOf("Older GitHub") < content.indexOf("Tied GitHub first"), content);
+  assert.ok(content.indexOf("Tied GitHub first") < content.indexOf("Tied GitHub second"), content);
+  assert.ok(content.indexOf("Tied GitHub second") < content.indexOf("Undated GitHub"), content);
+  assert.ok(content.indexOf("Older GitLab") < content.indexOf("Tied GitLab first"), content);
+  assert.ok(content.indexOf("Tied GitLab first") < content.indexOf("Tied GitLab second"), content);
+  assert.ok(content.indexOf("Tied GitLab second") < content.indexOf("Undated GitLab"), content);
+});
+
+async function loadMultiHostAlertPanel(t) {
+  const f = fixture(t, false), p = panel(f);
+  f.env.TEST_GLAB_HOSTS = "gitlab.com,ssh.go.btech.id";
+  f.respond = (path, _method, _body, host) => path.startsWith("todos?") && host === "gitlab.com"
+    ? [{ id: 11, state: "pending", action_name: "mentioned", target_type: "Issue", created_at: "2026-12-01T00:00:00Z",
+        target_url: "https://gitlab.com/team/public/-/issues/11", target: { iid: 11, title: "Public issue" },
+        project: { path_with_namespace: "team/public" } }]
+    : path.startsWith("todos?") && host === "ssh.go.btech.id"
+      ? [{ id: 11, state: "pending", action_name: "assigned", target_type: "Issue", created_at: "2026-12-02T00:00:00Z",
+          target_url: "https://go.btech.id/team/private/-/work_items/11", target: { iid: 11, title: "Private issue" },
+          project: { path_with_namespace: "team/private" } }]
+      : [];
+  const { ui, cx, actions, draw, settle } = p;
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  draw();
+  return { f, p };
+}
+async function loadTodoFilterPanel(t) {
+  const f = fixture(t, false), p = panel(f);
+  f.env.TEST_GLAB_HOSTS = "ssh.go.btech.id";
+  f.respond = (path, _method, _body, host) => host === "github.com" && path.startsWith("notifications?")
+    ? [{ id: "gh-41", unread: true, reason: "mention", subject: { type: "Issue", title: "GitHub issue", url: "https://api.github.com/repos/team/project/issues/41" }, repository: { full_name: "team/project" } }]
+    : host === "ssh.go.btech.id" && path === "todos?state=done&per_page=50&page=1"
+      ? [
+          { id: 21, state: "done", action_name: "assigned", target_type: "MergeRequest", created_at: "2026-12-03T00:00:00Z",
+            target_url: "https://go.btech.id/team/project/-/merge_requests/21", target: { iid: 21, title: "Assigned MR" },
+            project: { path_with_namespace: "team/project" } },
+          { id: 22, state: "done", action_name: "commented", target_type: "Commit", created_at: "2026-12-02T00:00:00Z",
+            target_url: "https://go.btech.id/team/project/-/commit/abc123", body: "Backport request",
+            target: { id: "abc123" }, project: { path_with_namespace: "team/project" } },
+        ]
+      : host === "ssh.go.btech.id" && path.startsWith("todos?state=pending")
+        ? [
+            { id: 11, state: "pending", action_name: "mentioned", target_type: "Issue", created_at: "2026-12-01T00:00:00Z",
+              target_url: "https://go.btech.id/team/project/-/issues/11", target: { iid: 11, title: "Mentioned issue" },
+              project: { path_with_namespace: "team/project" } },
+            { id: 12, state: "pending", action_name: "assigned", target_type: "Issue", created_at: "2026-11-30T00:00:00Z",
+              target_url: "https://go.btech.id/team/project/-/issues/12", target: { iid: 12, title: "Assigned issue" },
+              project: { path_with_namespace: "team/project" } },
+            { id: 13, state: "pending", action_name: "directly_addressed", target_type: "Issue", created_at: "2026-11-29T00:00:00Z",
+              target_url: "https://go.btech.id/team/project/-/issues/13", target: { iid: 13, title: "Directly addressed issue" },
+              project: { path_with_namespace: "team/project" } },
+          ]
+        : [];
+  const { ui, cx, actions, draw, settle } = p;
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  draw();
+  return { f, p };
+}
+
+test("GitLab Todo filters switch states without changing GitHub notifications", async t => {
+  const { f, p } = await loadTodoFilterPanel(t);
+  const { ui, cx, actions, draw, settle } = p;
+  assert.equal(ui.alertState, "pending");
+  assert.equal(ui.alertFilter, "all");
+  let content = draw().join(" ");
+  assert.ok(content.includes("Pending") && content.includes("Done") && content.includes("Mentioned issue"), content);
+  assert.ok(content.includes("Assigned issue") && content.includes("Directly addressed issue") && content.includes("GitHub issue"), content);
+  assert.ok(content.includes("Issue · Pending · mentioned"), content);
+  actions.get("alert-state-done")(cx);
+  await settle();
+  content = draw().join(" ");
+  assert.equal(ui.alertState, "done");
+  assert.ok(content.includes("Assigned MR") && content.includes("Merge Request") && content.includes("Backport request") && content.includes("Commit"), content);
+  assert.ok(content.includes("Merge Request · Done · assigned") && content.includes("Commit · Done · commented"), content);
+  assert.ok(!content.includes("Mentioned issue") && !content.includes("Assigned issue") && content.includes("GitHub issue"), content);
+  const done = ui.alerts.find(alert => alert.id === 21 && alert.provider === "GitLab");
+  assert.equal(done.state, "done");
+  actions.get("alert-gitlab-ssh.go.btech.id-22")(cx);
+  assert.equal(f.opened, "https://go.btech.id/team/project/-/commit/abc123");
+  actions.get("alert-state-pending")(cx);
+  await settle();
+  content = draw().join(" ");
+  assert.equal(ui.alertState, "pending");
+  assert.ok(content.includes("Mentioned issue") && content.includes("Assigned issue") && !content.includes("Assigned MR"), content);
+  assert.ok(f.api().some(call => call.args[5] === "todos?state=done&per_page=50&page=1"));
+});
+
+test("GitLab Mentions filter matches only the exact mentioned action", async t => {
+  const { p } = await loadTodoFilterPanel(t);
+  const { ui, cx, actions, draw } = p;
+  assert.equal(ui.alertFilter, "all");
+  actions.get("alert-filter-mentions")(cx);
+  const content = draw().join(" ");
+  assert.equal(ui.alertFilter, "mentions");
+  assert.ok(content.includes("Mentioned issue") && content.includes("GitHub issue"), content);
+  assert.ok(!content.includes("Assigned issue") && !content.includes("Directly addressed issue"), content);
+  actions.get("alert-filter-all")(cx);
+  assert.ok(draw().join(" ").includes("Assigned issue"));
+});
+test("GitLab Done empty state follows the selected Todo status", async t => {
+  const f = fixture(t, false), { ui, cx, draw, actions, settle } = panel(f);
+  f.env.TEST_GLAB_HOSTS = "ssh.go.btech.id";
+  f.respond = () => [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  draw();
+  actions.get("alert-state-done")(cx);
+  await settle();
+  const content = draw().join(" ");
+  assert.ok(content.includes("No completed GitLab Todos.") && !content.includes("No pending GitLab Todos."), content);
+});
+
+
+
+test("Mark as read removes only the selected host's matching alert", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle, overlays } = p;
+  f.env.TEST_GLAB_HOSTS = "gitlab.com,ssh.go.btech.id";
+  f.respond = (path, _method, _body, host) => path.startsWith("todos?") && host === "ssh.go.btech.id"
+    ? [{ id: 11, state: "pending", action_name: "assigned", target_type: "Issue",
+        target_url: "https://go.btech.id/team/sub/project/-/work_items/7#note_272358", body: "Please review",
+        author: { username: "pat" }, target: { iid: 7, title: "GitLab issue" }, project: { path_with_namespace: "team/sub/project" } }]
+    : path.startsWith("todos?") && host === "gitlab.com"
+      ? [{ id: 11, state: "pending", action_name: "mentioned", target_type: "Issue",
+          target_url: "https://gitlab.com/team/public/-/issues/11", target: { title: "GitLab.com issue" }, project: { path_with_namespace: "team/public" } }]
+      : host === "github.com" && path.startsWith("notifications?")
+        ? [{ id: "gh-12", unread: true, reason: "subscribed", subject: { type: "Issue", title: "GitHub issue", url: "https://api.github.com/repos/team/project/issues/12" }, repository: { full_name: "team/project" } }]
+        : [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  const content = draw().join(" ");
+  assert.ok(content.includes("GitHub notifications") && content.includes("GitHub issue"), content);
+  assert.ok(content.includes("GitLab Todos") && content.includes("GitLab issue") && content.includes("assigned"), content);
+  assert.deepEqual(new Set(f.executions.filter(call => call.cmd === "sh" && call.args[5] === "api").map(call => call.args[7])),
+    new Set(["github.com", "gitlab.com", "ssh.go.btech.id"]));
+  ui.refresh(cx);
+  await settle();
+  actions.get("alert-gitlab-ssh.go.btech.id-11")(cx);
+  assert.equal(f.opened, "https://go.btech.id/team/sub/project/-/work_items/7#note_272358");
+  ui.alertMenu(ui.alerts.find(alert => alert.provider === "GitLab" && alert.host === "ssh.go.btech.id"));
+  assert.deepEqual(overlays[0].props.menu, {
+    alert: true, number: 7, title: "GitLab issue", url: "https://go.btech.id/team/sub/project/-/work_items/7#note_272358",
+    state: "pending", targetType: "Issue",
+    panel: ui.panelId, source: ui.target.key, provider: "GitLab", host: "ssh.go.btech.id", alertId: 11,
+  });
+  f.env.EMPTY_WRITE = "1";
+  ui.act({ op: "mark-alert-read", panel: ui.panelId, source: ui.target.key,
+    provider: "GitLab", host: "ssh.go.btech.id", alertId: 11 }, cx);
+  await settle();
+  assert.equal(ui.alerts.some(alert => alert.host === "ssh.go.btech.id" && alert.id === 11), false);
+  assert.equal(ui.alerts.some(alert => alert.host === "gitlab.com" && alert.id === 11), true);
+  assert.ok(f.api().some(call => call.args[4] === "POST" && call.args[5] === "todos/11/mark_as_done" &&
+    call.args[call.args.indexOf("--hostname") + 1] === "ssh.go.btech.id"));
+  assert.ok(f.api().filter(call => /^(notifications|todos)\?/.test(call.args[5])).every(call => call.args[4] === "GET"));
+});
+test("Alert loading settles when repository refresh supersedes its request", async t => {
+  const f = fixture(t, false), connect = f.connectAlertSources;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  f.connectAlertSources = (...args) => gate.then(() => connect(...args));
+  const p = panel(f), { ui, cx, actions, draw, settle } = p;
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  assert.equal(ui.alertLoading, true);
+  ui.refresh(cx, true);
+  ui.loadAlerts(cx, true);
+  await settle();
+  release();
+  for (let i = 0; i < 6; i++) await settle();
+  assert.equal(ui.alertLoading, false);
+});
+
+test("Mark as read keeps the alert when its provider write fails", async t => {
+  const { f, p } = await loadMultiHostAlertPanel(t);
+  const { ui, cx, settle } = p;
+  f.env.FAILURE_HOST = "ssh.go.btech.id";
+  ui.act({ op: "mark-alert-read", panel: ui.panelId, source: ui.target.key,
+    provider: "GitLab", host: "ssh.go.btech.id", alertId: 11 }, cx);
+  await settle();
+  assert.ok(ui.alerts.some(alert => alert.host === "ssh.go.btech.id" && alert.id === 11));
+  assert.match(ui.alertActionError, /glab access denied/);
+});
+
+test("Mark as read ignores a request after the alert source is reset", async t => {
+  const { f, p } = await loadMultiHostAlertPanel(t);
+  const { ui, cx, settle } = p;
+  const before = f.api().length;
+  const source = ui.target.key;
+  ui.resetAlerts();
+  ui.act({ op: "mark-alert-read", panel: ui.panelId, source, provider: "GitLab",
+    host: "ssh.go.btech.id", alertId: 11 }, cx);
+  await settle();
+  assert.equal(f.api().length, before);
+});
+test("a GitLab API error does not hide GitHub notifications", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  f.env.FAILURE_HOST = "gitlab.com";
+  f.respond = (path, _method, _body, host) => host === "github.com" && path.startsWith("notifications?")
+    ? [{ id: "gh-14", unread: true, reason: "subscribed", subject: { type: "Issue", title: "Still visible", url: "https://api.github.com/repos/team/project/issues/14" }, repository: { full_name: "team/project" } }]
+    : [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  const content = draw().join(" ");
+  assert.ok(content.includes("Still visible"), content);
+  assert.ok(content.includes("GitLab Todos") && content.includes("glab access denied"), content);
+});
+
+
+test("Load more stops when a provider repeats an alert page", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  const alerts = Array.from({ length: 50 }, (_, i) => ({
+    id: String(i + 1), unread: true, reason: "mention",
+    subject: { type: "Issue", title: "Issue " + (i + 1), url: `https://api.github.com/repos/team/project/issues/${i + 1}` },
+    repository: { full_name: "team/project" },
+  }));
+  f.respond = path => path.startsWith("notifications?") ? alerts : [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  actions.get("section-alerts")(cx);
+  await settle();
+  assert.equal(ui.alerts.length, 50);
+  assert.equal(ui.alertMore["github:github.com"], true);
+  draw();
+  actions.get("more-alerts")(cx);
+  await settle();
+  assert.equal(ui.alerts.length, 50);
+  assert.equal(ui.alertMore["github:github.com"], false);
+  assert.deepEqual(f.api().filter(c => c.args[5].startsWith("notifications?")).map(c => c.args[5].match(/page=\d+$/)[0]),
+    ["page=1", "page=2"]);
+});
+
+test("late alert responses from an old focused target do not replace current rows", async t => {
+  const f = fixture(t, false), p = panel(f);
+  const { ui, cx, draw, actions, settle } = p;
+  let title = "Old alert", hold = true, resume, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  f.respond = path => path.startsWith("notifications?") ? [{
+    id: title, unread: true, reason: "mention", subject: { type: "Issue", title, url: "https://api.github.com/repos/team/project/issues/7" },
+    repository: { full_name: "team/project" },
+  }] : [];
+  ui.refresh(cx);
+  await settle();
+  draw();
+  f.afterExec = async (cmd, args) => {
+    if (!hold || cmd !== "sh" || !args[10]?.startsWith("notifications?")) return;
+    hold = false;
+    started();
+    await new Promise(resolve => { resume = resolve; });
+  };
+  actions.get("section-alerts")(cx);
+  await waiting;
+  title = "Current alert";
+  f.afterExec = null;
+  f.on = "different";
+  ui.refresh(cx, true);
+  await settle();
+  assert.equal(ui.alerts[0].title, "Current alert");
+  resume();
+  await settle();
+  assert.equal(ui.alerts[0].title, "Current alert");
+});
 
 test("Members is project-scoped and Boards opens the issue board modal", async t => {
   const f = fixture(t, true), p = panel(f);

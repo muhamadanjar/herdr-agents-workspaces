@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeAgents, buildGroups } from '../mods/agents-workers/model.js';
+import { activeAgents, buildGroups, subagentsForHarness } from '../mods/agents-workers/model.js';
 
 const space = (id, ...tabs) => ({ id, name: 'same', tabs: tabs.map(id => ({ id })) });
 const pane = (tab, terminal) => ({ tab, terminal, pane: 'p-' + terminal });
@@ -66,4 +66,38 @@ test('split drag keeps the original pane, stale pins are ignored', () => {
     [live('root'), live('new'), live('child','root')], []];
   assert.deepEqual(addresses(buildGroups(...args, {tab:'p-root'})), [['root','child']]);
   assert.deepEqual(addresses(buildGroups(...args, {tab:'p-old'})), [['new']]);
+});
+test('live descendants expose normalized harnesses from reported programs', () => {
+  const groups = buildGroups([space('s', 'tab')], [pane('tab', 'root')], [
+    live('root'),
+    { ...live('omp', 'root', 'working'), program: { name: 'OMP' } },
+    { ...live('codex', 'root', 'blocked'), program: { name: 'Other' } },
+    { ...live('opencode', 'root', 'idle'), program: { name: 'oPeNcOdE' } },
+    { ...live('unknown', 'root', 'working'), program: { name: 'notcodex' } },
+    live('unreported', 'root', 'working'),
+  ], [{ address: 'codex', program: { name: 'Codex' } }]);
+  assert.deepEqual(groups[0].rows.map(({ depth, address, harness }) => [depth, address, harness]), [
+    [0, 'root', undefined],
+    [1, 'omp', 'omp'],
+    [1, 'codex', 'codex'],
+    [1, 'opencode', 'opencode'],
+    [1, 'unknown', undefined],
+    [1, 'unreported', undefined],
+  ]);
+});
+test('harness views include only live descendants matching the selected harness', () => {
+  const groups = [
+    { space: space('a'), rows: [
+      { address: 'root', depth: 0 },
+      { address: 'omp', depth: 1, harness: 'omp' },
+      { address: 'codex', depth: 1, harness: 'codex' },
+      { address: 'unknown', depth: 1 },
+    ] },
+    { space: space('b'), rows: [{ address: 'opencode', depth: 2, harness: 'opencode' }] },
+  ];
+  const addressesByGroup = view => subagentsForHarness(groups, view).map(group => group.rows.map(row => row.address));
+  assert.deepEqual(addressesByGroup('all'), [['omp', 'codex', 'unknown'], ['opencode']]);
+  assert.deepEqual(addressesByGroup('omp'), [['omp']]);
+  assert.deepEqual(addressesByGroup('codex'), [['codex']]);
+  assert.deepEqual(addressesByGroup('opencode'), [['opencode']]);
 });

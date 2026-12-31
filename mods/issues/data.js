@@ -257,6 +257,111 @@ export async function listMembers(target) {
   });
 }
 
+function alertUrl(target, raw, repository, number) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error("Invalid alert URL."); }
+  const validHash = target.lab && /^#note_[1-9]\d*$/.test(url.hash);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || (url.hash && !validHash) || url.port) {
+    throw new Error("Invalid alert URL.");
+  }
+  if (target.lab) {
+    const host = target.webHost ?? target.host;
+    const segments = url.pathname.split("/");
+    if (typeof host !== "string" || url.hostname.toLowerCase() !== host.toLowerCase() || url.pathname === "/" ||
+        /%(?:2f|5c)/i.test(url.pathname) || segments.some(segment => {
+          try {
+            const decoded = decodeURIComponent(segment);
+            return decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\");
+          } catch { return true; }
+        })) throw new Error("Invalid GitLab Todo URL.");
+    return url.href;
+  }
+  if (!Number.isSafeInteger(number) || number < 1 ||
+      typeof repository !== "string" || !repository.split("/").every(part => /^[a-z0-9_.-]+$/i.test(part) && !/^\.+$/.test(part))) {
+    throw new Error("Invalid alert issue data.");
+  }
+  const match = /^\/repos\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)$/.exec(url.pathname);
+  if (url.hostname !== "api.github.com" || !match ||
+      `${match[1]}/${match[2]}`.toLowerCase() !== repository.toLowerCase() || Number(match[3]) !== number) {
+    throw new Error("Invalid GitHub alert issue URL.");
+  }
+  return `https://github.com/${repository}/issues/${number}`;
+}
+
+export async function fetchAlerts(target, page = 1, state = "pending") {
+  if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid alert page.");
+  if (target.lab && state !== "pending" && state !== "done") throw new Error("Invalid GitLab Todo state.");
+  const path = target.lab
+    ? `todos?state=${state}&per_page=50&page=${page}`
+    : `notifications?all=false&per_page=50&page=${page}`;
+  const rows = await target.apiRoot(path);
+  if (!Array.isArray(rows)) throw new Error("Invalid alert list response.");
+  const alerts = [];
+  for (const row of rows) {
+    const targetType = target.lab ? row?.target_type : "Issue";
+    if (target.lab
+      ? row?.state !== state || typeof targetType !== "string" || !targetType
+      : row?.unread !== true || row?.subject?.type !== "Issue") continue;
+    const repository = target.lab ? row.project?.path_with_namespace : row.repository?.full_name;
+    const rawUrl = target.lab ? row.target_url : row.subject?.url;
+    const pathNumber = target.lab
+      ? /\/(?:issues|work_items|merge_requests)\/([1-9]\d*)(?:#note_[1-9]\d*)?$/.exec(rawUrl ?? "")?.[1]
+      : /\/issues\/([1-9]\d*)$/.exec(rawUrl ?? "")?.[1];
+    const number = target.lab
+      ? Number.isSafeInteger(row.target?.iid) && row.target.iid > 0 ? row.target.iid : pathNumber ? Number(pathNumber) : null
+      : Number(pathNumber);
+    const title = target.lab
+      ? [row.target?.title, row.body, `${targetType} Todo`].find(value => typeof value === "string" && value.trim())
+      : row.subject?.title;
+    const activity = target.lab ? row.action_name : row.reason;
+    if (typeof title !== "string" || !title || typeof activity !== "string" || !activity ||
+        !((typeof row.id === "string" && row.id) || Number.isSafeInteger(row.id))) {
+      throw new Error("Invalid alert data.");
+    }
+    let url;
+    try { url = alertUrl(target, rawUrl, repository, number); }
+    catch (error) { if (target.lab) continue; throw error; }
+    alerts.push({
+      id: row.id, provider: target.lab ? "GitLab" : "GitHub", host: target.host,
+      state: target.lab ? row.state : undefined, targetType, activity, number, title, repository,
+      updated: Date.parse(target.lab ? row.created_at : row.updated_at),
+      author: target.lab && typeof row.author?.username === "string" ? row.author.username : null,
+      body: target.lab && typeof row.body === "string" ? row.body : null, url,
+    });
+  }
+  const firstId = rows[0]?.id;
+  if (rows.length && !((typeof firstId === "string" && firstId) || Number.isSafeInteger(firstId))) {
+    throw new Error("Invalid alert page identity.");
+  }
+  return { alerts, more: rows.length === 50, pageKey: rows.length ? String(firstId) : null };
+}
+
+export function fetchAlertProviders(sources, pages = { github: 1, gitlab: 1 }, state = "pending") {
+  return Promise.all(sources.map(async source => {
+    const page = pages[source.id];
+    if (page === null) return { ...source, alerts: [], more: false, pageKey: null, page: null, error: null };
+    if (!source.target || source.error) {
+      return { ...source, alerts: [], more: false, pageKey: null, page, error: source.error ?? "Provider unavailable." };
+    }
+    try {
+      return { ...source, ...await fetchAlerts(source.target, page ?? 1, state), page: page ?? 1, error: null };
+    } catch (error) {
+      return { ...source, alerts: [], more: false, pageKey: null, page: page ?? 1, error: error.message };
+    }
+  }));
+}
+
+export async function markAlertRead(target, id) {
+  if (target.lab) {
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error("Invalid GitLab Todo ID.");
+    await target.apiRoot(`todos/${id}/mark_as_done`, "POST");
+    return;
+  }
+  const thread = String(id);
+  if (!/^[1-9]\d*$/.test(thread)) throw new Error("Invalid GitHub notification ID.");
+  await target.apiRoot(`notifications/threads/${encodeURIComponent(thread)}`, "PATCH");
+}
+
 export async function createLabel(target, { name, color = "1d76db", description = "" }) {
   if (target.lab && name.includes(",")) throw new Error("Cannot assign comma-separated label names.");
   await target.api("labels", "POST", { name, color: target.lab ? "#" + color : color, description });

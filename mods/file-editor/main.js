@@ -662,19 +662,50 @@ export default class FileEditor extends View {
     let preview = d.markdownPreview;
     if (preview?.source !== d.text) {
       const links = edit.markdownLinks(d.text);
-      const blocks = d.text.includes("![") && app()?.platform !== "windows" ? scanMarkdownImages(links?.text ?? d.text) : null;
+      const blocks = scanMarkdownImages(links?.text ?? d.text, app()?.platform !== "windows");
       const paths = blocks?.filter(block => block.type === "image").map(block => block.path) ?? [];
+      if (preview?.blocks?.some(block => block.type === "mermaid" && block.media?.dir)) {
+        cx.spawn(async () => {
+          await Promise.all(preview.blocks.filter(block => block.type === "mermaid" && block.media?.dir)
+            .map(block => previews.discard(block.media.dir)));
+        }, { owner: null });
+      }
       if (!paths.length && preview?.paths.length) closeMedia(d);
       preview = d.markdownPreview = { source: d.text, links, blocks, paths };
       this.indexPreviewMatches(d);
     }
     if (preview.paths.length) prepareMedia(d, preview.paths, cx, mode);
+    for (const block of preview.blocks ?? []) if (block.type === "mermaid") this.renderMarkdownDiagram(d, block, cx);
+  }
+
+  renderMarkdownDiagram(d, block, cx) {
+    if (block.loading || block.media || block.error) return;
+    const preview = d.markdownPreview;
+    block.loading = true;
+    cx.spawn(async cx => {
+      await cx.sleep(0);
+      try {
+        const media = await previews.renderMermaid(block.source, d.on);
+        if (this.docs.includes(d) && d.markdownPreview === preview && preview.blocks.includes(block)) block.media = media;
+        else await previews.discard(media.dir);
+      } catch (error) {
+        if (this.docs.includes(d) && d.markdownPreview === preview && preview.blocks.includes(block)) {
+          block.error = String(error?.message ?? error);
+        }
+      } finally {
+        block.loading = false;
+        if (this.docs.includes(d) && d.markdownPreview === preview) cx.notify();
+      }
+    }, { owner: null });
   }
 
   clearMarkdown(d, cx) {
     const preview = d.markdownPreview;
     d.markdownPreview = null;
-    if (preview?.paths.length) return closeMedia(d, cx);
+    const diagrams = preview?.blocks?.filter(block => block.type === "mermaid" && block.media?.dir) ?? [];
+    const dispose = Promise.all(diagrams.map(block => previews.discard(block.media.dir)));
+    if (preview?.paths.length) return Promise.all([closeMedia(d, cx), dispose]);
+    return dispose;
   }
 
   // Text previews use the draft. Raster and PDF data is refreshed when the file changes.
@@ -2030,6 +2061,21 @@ export default class FileEditor extends View {
       })
       .children(blocks.map(block => {
         if (block.type === "text") return this.markdownText(t, d, tab, links, block).scrollable(false);
+        if (block.type === "mermaid") {
+          const figure = div().id(`fe-md-figure-${tab.n}-${block.start}`).min_w(0).flex_none();
+          if (block.error) return figure.child(h_flex().gap(8).items_center()
+            .child(div().text_color(t.ansi1).child(block.error))
+            .child(this.button(t, `fe-md-retry-${tab.n}-${block.start}`, "Try again", "Render this Mermaid diagram again", cx => {
+              delete block.error;
+              this.renderMarkdownDiagram(d, block, cx);
+              this.focus();
+            })));
+          if (!block.media) return figure.text_color(t.muted).child("Rendering Mermaid diagram…");
+          const natural = Math.min(block.media.width, block.media.displayWidth);
+          const width = Math.min(tab.markdownWidth || 600, natural);
+          const height = width * block.media.displayHeight / block.media.displayWidth;
+          return figure.child(image(block.media.asset).w(width).h(height)).tooltip("Mermaid diagram");
+        }
         const media = mediaFor(d, block.path);
         const label = block.alt || block.path;
         const figure = div().id(`fe-md-figure-${tab.n}-${block.start}`).min_w(0).flex_none();

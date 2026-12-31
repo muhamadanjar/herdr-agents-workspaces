@@ -4,6 +4,7 @@ import { appHome, exec, home, window as app } from "herdr";
 import { sh } from "./sh.js";
 import { documentPreview, renderPage, forgetTools } from "./documents.js";
 import { mkdir, unlink, writeFile } from "fs/promises";
+import { Buffer } from "buffer";
 
 const MAX_BYTES = 50 * 1024 * 1024;
 const RASTER = /\.(png|jpe?g|gif|webp|bmp|ico|icns|tiff?|hei[cf]|avif)$/i;
@@ -349,6 +350,37 @@ function htmlHelper() { return `${appHome()}/mods/file-editor/html-preview.py`; 
 
 function python(args, timeout) {
   return checked("python3", [htmlHelper(), ...args], { timeout });
+}
+
+export async function renderMermaid(source, on) {
+  if (source.length > 100 * 1024) throw new Error("Mermaid block exceeds the 100 KiB preview limit");
+  const dir = await directory(), output = `${dir}/diagram.png`;
+  try {
+    if (windows()) {
+      if (on) throw new Error("Mermaid previews on remote Windows machines are not supported");
+      const input = `${dir}/diagram.mmd`, config = `${dir}/mermaid-config.json`;
+      await writeFile(input, source);
+      await writeFile(config, '{"securityLevel":"strict"}');
+      await checked("mmdc", ["-i", input, "-o", output, "-b", "transparent", "-c", config, "--quiet"], { timeout: 30000 });
+    } else {
+      const script = `set -eu
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+printf %s "$1" > "$tmp/diagram.mmd"
+printf '%s' '{"securityLevel":"strict"}' > "$tmp/mermaid-config.json"
+mmdc -i "$tmp/diagram.mmd" -o "$tmp/diagram.png" -b transparent -c "$tmp/mermaid-config.json" --quiet
+base64 < "$tmp/diagram.png" | tr -d '\\n'`;
+      const result = await exec("sh", ["-c", script, "markdown-mermaid", source], { on, timeout: 30000 });
+      if (result.code !== 0) throw new Error("Mermaid CLI (mmdc) is unavailable or could not render this diagram");
+      const png = Buffer.from(result.stdout.trim(), "base64");
+      if (png.length > 6 * 1024 * 1024) throw new Error("Rendered Mermaid diagram exceeds the 6 MiB preview limit");
+      await writeFile(output, png);
+    }
+    return { dir, asset: asset(output), ...await pngSize(output) };
+  } catch (error) {
+    await discard(dir);
+    throw error;
+  }
 }
 
 export async function readTextPreview(kind, path, on, text) {
